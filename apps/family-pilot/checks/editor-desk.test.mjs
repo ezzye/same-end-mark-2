@@ -843,3 +843,35 @@ test('a shortened quote cannot hide an ambiguous pair or turn an old call into e
  assert.ok(!input('Liv Ward has scored.','Liv Ward scores!',jointCall+' Liv Ward scores!'));
  assert.ok(!input('Liv Ward has scored.','A goal for Halden and the crowd cheers.','A goal for Halden and the crowd cheers.'));
 });
+
+test('a joint goal call permits a named provider without crediting them with the finish',()=>{
+ const full='Goal! A big goal for Ada and Liv. Ada crossed from the left.';
+ const check=(text,headline='From the left')=>unsupportedJointScorer({headline,text,evidence:[{id:'one',revision:0,quote:full}]},[{id:'one',revision:0,text:full}]);
+ assert.equal(check('Ada supplied the cross as the visitors scored. The delivery came from the left.'),false);
+ assert.equal(check('Ada’s cross from the left led to the goal.'),false);
+ assert.equal(check('Liv celebrated with Ada after the goal.'),false);
+ assert.equal(check('A goal for Marsh Town after a cross from Ada.'),false);
+ assert.equal(check('Goal for Liv Ward.'),true);
+ for(const claim of ['Liv Ward gets on the end of a cross.','Ada scored.','Liv Ward tapped in.','Ada’s first goal in three weeks.',
+   'A third goal for Liv Ward.','Liv Ward has her second goal.','Ada ends her goal drought.','The scorer was Liv Ward.','Liv Ward’s first goal.']){
+   assert.equal(check(claim),true,claim);
+   assert.equal(check('The delivery came from the left.',claim),true,claim);
+ }
+});
+
+test('a separate cited finish supports the scorer but a question, match ending or denial does not',()=>{
+ const check=(call,quote=call,claim='Liv Ward scores from a cross.')=>unsupportedJointScorer({headline:'A goal',text:claim,
+    evidence:[{id:'one',revision:0,quote}]},[{id:'one',revision:0,text:jointCall+' '+call}]);
+ for(const verb of ['scores','scored','has just netted','finishes','finished','taps in','tapped in']){
+   const call='Liv Ward '+verb+' from the cross.';
+   assert.equal(check(call,call,'Liv Ward finishes from the cross.'),false,call);
+   assert.equal(check(call,call,'Ada scored from the cross.'),true,call);
+ }
+ for(const call of ['Liv Ward finishes the match.','If Liv Ward finishes from there, the visitors lead.',
+    'A replay shows Liv Ward finishing.','Liv Ward tapped in but was offside.','Liv Ward finished last week.',
+    'Liv Ward finishes from the cross?','Liv Ward got on the end of the cross.','Liv Ward finished wide.']){
+   assert.equal(check(call),true,call);
+ }
+ assert.equal(check('Liv Ward tapped in but was offside.','Liv Ward tapped in'),true);
+ assert.equal(check('Ada Ward tapped in.','Ada Ward tapped in.'),true,'the surname alone cannot transfer credit');
+});

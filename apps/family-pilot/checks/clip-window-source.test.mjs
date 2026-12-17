@@ -172,7 +172,12 @@ test('the goal selector keeps a real encoded play through a bad edge or damaged 
  const previous=globalThis.MediaStream,source=fixture(48000,46);
  globalThis.MediaStream=Stream;
  try{
-  for(const [part,track,expected] of [[7,2,'sound'],[20,2,'sound'],[14,2,'silent'],[14,1,'reject']]){
+  for(const [part,track,expected,live] of [[7,2,'sound'],[20,2,'sound'],[14,2,'silent'],[14,1,'reject'],
+          [14,1,'sound','clean'],[14,2,'sound','clean'],[14,1,'reject','broken'],[14,2,'silent','broken']]){
+   // A separate cached encoding, with a slightly different clock. Faults
+   // are made only in these generated inputs and always intersect the cue.
+   const liveParts=source.slice(0,23).map(({bytes,...p})=>({...p,codecConfigId:'stream',
+     infoHash:String(p.sequence),sha256:'fixture',lengthBytes:bytes.length}));
    let time=0,writer,exporting=false;
    const posts=[],attempts=[];
    const unit=createClipContextMoments({
@@ -181,6 +186,10 @@ test('the goal selector keeps a real encoded play through a bad edge or damaged 
     current:()=>true,ready:()=>true,capacity:()=>({busy:false,used:0,count:0}),
     changed:()=>{},setTimer:()=>1,clearTimer:()=>{},
     pacing:{routine:false,openingHoldMs:0,baselineMs:60000,limit:3,windowMs:900000,keepRoomForGoals:true},
+    liveGoalSource:()=>!live?undefined:{
+      parts:liveParts,codecConfigId:'stream',current:()=>true,originEarliestMonoMs:110,originLatestMonoMs:200,
+      read:d=>live==='broken'&&d.sequence===14?changeTrackDecodeTime(source[14].bytes,1500,1):source[d.sequence].bytes.slice()
+    },
     remux:async(...args)=>{
      attempts.push(args[0]);exporting=true;
      try{return await remuxClipWindow(...args)}finally{exporting=false}
@@ -201,8 +210,11 @@ test('the goal selector keeps a real encoded play through a bad edge or damaged 
     assert.ok(!exporting&&attempts.length>=2&&attempts.length<=3,'attempts for fragment '+part);
     assert.equal(posts.length,expected==='reject'?0:1);
     assert.equal(unit.stats().publicationReservations,posts.length);
+    if(live)assert.ok(attempts.some(a=>a.every(d=>d.codecConfigId==='stream')),'must verify the entire second copy');
+    assert.ok(attempts.every(a=>a.every(d=>d.codecConfigId===a[0].codecConfigId)),'never join separate encodings');
     if(!posts.length)continue;
     const {caption,items,context}=posts[0];
+    assert.equal(items[0].codecConfigId,live==='clean'?'stream':'same');
     assert.ok(context.sourceStartMs<=20500&&context.sourceEndMs>=32500);
     assert.ok(items.every(x=>x.mime.includes('mp4a')===(expected==='sound')));
     assert.equal(matchClipLabel(caption),expected==='sound'?'Possible goal':'Possible goal · No sound');

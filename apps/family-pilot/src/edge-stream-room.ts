@@ -13,6 +13,7 @@ import {createLiveFragmentResume} from './live-fragment-resume';
 import {createDeliveryMeter} from './stream-readiness';
 import {createStreamNetworkPolicy} from './stream-network-policy';
 import type {DeviceClass, StreamingConfig} from './streaming-config';
+import type {LiveGoalClock,LiveGoalSource} from './live-goal-window';
 
 export type PictureSink = {
   append(d:ObjectDescriptor, bytes:Uint8Array, timing?:{beganMs:number;endedMs:number;remote?:boolean;fromSource?:boolean}):Promise<void>;
@@ -1096,7 +1097,21 @@ export function createEdgeStreamRoom(o:Options){
     }
   }
   const timer=setInterval(tick,1000);
-  return {publish,stop,message,readyPeer,canServe,urgent,defer,tick,forwardingChanged,seedStatus,requestSeedTest,
+  // Only the host can use the live copy for a goal. Bind the stream generation,
+  // encoder and index objects before handing out a cache-only reader.
+  function localGoalSource(clock:LiveGoalClock):LiveGoalSource|undefined {
+    if(!o.privateKey||!engine.readCached||!init||init.codecConfigId!==clock.codecConfigId)return;
+    const first=init,fence=publication,latest=head?.objects.at(-1)?.sequence??0;
+    const active=()=>pictureActive&&fresh()&&publication===fence&&init===first&&clock.current();
+    if(!active()||latest<1)return;
+    const recent=[...media.values()].filter(d=>d.sequence<=latest).slice(-64);
+    const held=(d:ObjectDescriptor)=>known.get(d.infoHash)===d&&(engine.inspectCache?.(d.infoHash)??true);
+    if(!held(first))return;
+    return {...clock,current:active,parts:[first,...recent.filter(held)],
+      read:d=>active()&&held(d)&&d.codecConfigId===first.codecConfigId&&
+        (d===first||recent.includes(d))?engine.readCached!(d):undefined};
+  }
+  return {publish,stop,message,readyPeer,canServe,urgent,defer,tick,forwardingChanged,seedStatus,requestSeedTest,localGoalSource,
     hasLivePicture:()=>fresh(),keepLiveRelayRequest,
     isLiveObject:(hash:string)=>fresh()&&known.has(hash),
     isUrgentLiveObject(hash:string){const d=known.get(hash);return fresh()&&!!d&&(d.kind==='init'||waitingFor(d.sequence));},

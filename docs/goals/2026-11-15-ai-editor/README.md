@@ -42,6 +42,7 @@ The host may opt to search a published programme listing and select one fixture 
 
 | Phase | What | State |
 | --- | --- | --- |
+| A second recording of the play | Save a rejected goal from the host's live picture and distinguish the passer from the scorer | [Local comparison and viewer review](../../verification/live-goal-copy-20261217.md) |
 | Football action and attribution | Protect the finish and hold unsupported scorer claims | [Local timing, playback and scripted review](../../verification/goal-window-recovery-20261216.md) |
 | Host programme listing | Host selects public fixture or episode metadata for the active passage | [Implemented on a feature branch and tested on five saved-footage passages](../../verification/programme-listing-context.md). No increase in published name accuracy on the trial. |
 | Team sheet during host speech recognition | Optional names in local Whisper decoding before the text reaches either provider | [Paired saved-footage trial](../../verification/programme-listing-context.md#team-sheet-hints-during-speech-recognition). Three primary names scored 1/3 without hints and 0/3 with hints. The switch defaults off. |
@@ -315,3 +316,7 @@ General-programme coverage uses compact writing and numbered choices for exact, 
 ### 16 December 2026 — Keeping the finish and checking the scorer
 
 [ADR-146](../../decisions/146-keeping-the-finish.md) records the response to a missing late goal and a report that credited the wrong player. The host checks the cited call before accepting a scorer from a joint mention. An unsupported repeat stays out of the feed. Separate [cut and playback tests](../../verification/goal-window-recovery-20261216.md) check actual action, including a delayed score and a damaged sound track. The scripted desk passed. The cause of the original loss remains uncertain.
+
+### 17 December 2026 — A second chance to keep the play
+
+[ADR-147](../../decisions/147-another-recording-of-the-play.md) lets the host check the existing live picture when a goal fails export. `live-goal-window.ts` translates the action across the independent capture clocks. `clip-context-moments.ts` checks the selection and owns the publication allowance. A numeric change can now reach further back when it arrives ahead of the score vote. `editor-uncertain-score.ts` distinguishes an assist from an unsupported finish and checks a cited scoring clause. The [comparison and viewer checks](../../verification/live-goal-copy-20261217.md) separate a simulated failure from testing on two laptops.

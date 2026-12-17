@@ -1,4 +1,4 @@
-import type {MediaInput} from './contracts';
+import type {MediaInput,ObjectDescriptor} from './contracts';
 import {MOMENT_DRAFT_MS} from './clip-policy';
 
 export const CONTEXT_WINDOW_MAX_MS = 40_000;
@@ -20,12 +20,13 @@ export type CaptureMediaClock = {
   originLatestMonoMs: number;
 };
 export type CueInterval = {startMs: number; endMs: number};
-export type ClipWindowPlan =
+type Part = MediaInput | ObjectDescriptor;
+export type ClipWindowPlan<T extends Part=MediaInput> =
   | {state: 'wait'; untilMediaMs: number}
   | {state: 'unavailable'; reason: 'clock' | 'input' | 'missing' | 'budget'}
   | {
     state: 'ready';
-    objects: readonly MediaInput[];
+    objects: readonly T[];
     coverage: 'complete' | 'partial';
     requestedStartMs: number;
     requestedEndMs: number;
@@ -33,12 +34,12 @@ export type ClipWindowPlan =
     cueMediaEndMs: number;
   };
 
-function fragmentEnd(object: MediaInput) {
+function fragmentEnd(object: Part) {
   return object.mediaStartMs + object.durationMs;
 }
 
 /** Selection only: the exporter must independently inspect actual MP4 packets. */
-function validInputs(objects: readonly MediaInput[]): boolean {
+function validInputs<T extends Part>(objects: readonly T[], length: (item:T)=>number = o=>'bytes' in o && o.bytes instanceof Uint8Array ? o.bytes.byteLength : 0): boolean {
   if (!Array.isArray(objects)) return false;
   const init = objects[0];
   if (!init || !init.mime || !init.codecConfigId || init.kind !== 'init' || init.sequence !== 0 ||
@@ -47,7 +48,7 @@ function validInputs(objects: readonly MediaInput[]): boolean {
   return objects.every((object, index) =>
     object.track === 'muxed' && object.kind === (index ? 'media' : 'init') &&
     object.mime === init.mime && object.codecConfigId === init.codecConfigId &&
-    object.bytes instanceof Uint8Array && object.bytes.byteLength > 0 &&
+    Number.isSafeInteger(length(object)) && length(object) > 0 &&
     Number.isSafeInteger(object.sequence) && object.sequence >= (index ? 1 : 0) &&
     Number.isSafeInteger(object.mediaStartMs) && object.mediaStartMs >= 0 &&
     Number.isSafeInteger(object.durationMs) && object.durationMs >= (index ? 1 : 0) &&
@@ -55,15 +56,15 @@ function validInputs(objects: readonly MediaInput[]): boolean {
     (!index || object.durationMs <= 6_000));
 }
 
-function follows(previous: MediaInput, next: MediaInput) {
+function follows(previous: Part, next: Part) {
   return next.sequence === previous.sequence + 1 &&
     Math.abs(next.mediaStartMs - fragmentEnd(previous)) <= 5;
 }
 
-function ready(
-  init: MediaInput, parts: readonly MediaInput[], start: number, end: number,
+function ready<T extends Part>(
+  init: T, parts: readonly T[], start: number, end: number,
   cueStart: number, cueEnd: number,
-): Extract<ClipWindowPlan, {state: 'ready'}> {
+): Extract<ClipWindowPlan<T>, {state: 'ready'}> {
   return {
     state: 'ready', objects: [init, ...parts],
     coverage: parts[0].mediaStartMs <= start + 5 && fragmentEnd(parts.at(-1)!) >= end - 5
@@ -80,13 +81,24 @@ export function planContextWindow(
   allowPartialPost = false,
   padding: {beforeMs: number; afterMs: number} = {beforeMs: CONTEXT_PADDING_MS, afterMs: CONTEXT_PADDING_MS},
 ): ClipWindowPlan {
+  return selectContext(objects,cue,clock,allowPartialPost,padding,o=>o.bytes instanceof Uint8Array?o.bytes.byteLength:0);
+}
+
+/** Select in the host's existing stream index. Only the chosen parts will be read locally. */
+export function planPublishedWindow(objects: readonly ObjectDescriptor[],cue:CueInterval,clock:CaptureMediaClock,
+  padding:{beforeMs:number;afterMs:number},required:CueInterval):ClipWindowPlan<ObjectDescriptor> {
+  return selectContext(objects,cue,clock,true,padding,o=>o.lengthBytes,required);
+}
+
+function selectContext<T extends Part>(objects:readonly T[],cue:CueInterval,clock:CaptureMediaClock,
+  allowPartialPost:boolean,padding:{beforeMs:number;afterMs:number},length:(o:T)=>number,required?:CueInterval):ClipWindowPlan<T>{
   const {sourceMonoMs, originEarliestMonoMs: earliest, originLatestMonoMs: latest} = clock;
   if (![sourceMonoMs, earliest, latest, cue.startMs, cue.endMs].every(Number.isFinite) ||
       latest < earliest || latest - earliest > CAPTURE_CLOCK_MAX_SPAN_MS ||
       cue.startMs < 0 || cue.endMs <= cue.startMs || cue.endMs - cue.startMs > 30_000) {
     return {state: 'unavailable', reason: 'clock'};
   }
-  if (!validInputs(objects)) return {state: 'unavailable', reason: 'input'};
+  if (!validInputs(objects,length)) return {state: 'unavailable', reason: 'input'};
   const intendedCueStart = sourceMonoMs + cue.startMs - latest;
   const intendedCueEnd = sourceMonoMs + cue.endMs - earliest;
   if (intendedCueEnd <= 0) return {state: 'unavailable', reason: 'missing'};
@@ -100,16 +112,17 @@ export function planContextWindow(
   const availableEnd = fragmentEnd(media.at(-1)!);
   if (availableEnd < end - 5 && !allowPartialPost) return {state: 'wait', untilMediaMs: end};
 
-  let best: {parts: MediaInput[]; score: number; complete: boolean} | undefined;
+  let best: {parts: T[]; score: number; complete: boolean} | undefined;
   let coreSeen = false;
   for (let first = 0; first < media.length; first++) {
-    let bytes = objects[0].bytes.byteLength;
+    let bytes = length(objects[0]);
     for (let last = first; last < media.length; last++) {
       if (last > first && !follows(media[last - 1], media[last])) break;
-      bytes += media[last].bytes.byteLength;
+      bytes += length(media[last]);
       const left = media[first].mediaStartMs, right = fragmentEnd(media[last]);
       if (right - left > CONTEXT_WINDOW_MAX_MS - CONTEXT_WINDOW_REMUX_HEADROOM_MS || last - first + 1 > 23) break;
       if (left > cueStart + 5 || right < cueEnd - 5) continue;
+      if (required && (left > required.startMs + 5 || right < required.endMs - 5)) continue;
       coreSeen = true;
       if (bytes > CONTEXT_WINDOW_INPUT_MAX_BYTES) continue;
       const complete = left <= start + 5 && right >= end - 5;

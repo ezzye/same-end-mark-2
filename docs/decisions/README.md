@@ -181,3 +181,4 @@ These decisions are proposed for Mark 2. “Accepted baseline” means the docum
 - [ADR-144 · A quiet host and a small scoreboard](144-background-host-and-score-panels.md)
 - [ADR-145 · When a football match ends](145-when-a-match-ends.md)
 - [ADR-146 · Keeping the finish when a clip fails its timing checks](146-keeping-the-finish.md)
+- [ADR-147 · Another recording of the play](147-another-recording-of-the-play.md)

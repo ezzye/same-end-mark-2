@@ -265,7 +265,7 @@ import {abortReason,CaptureEndedError,createCaptureLifetime,selectCaptureTracks,
 import {createEdgeStreamRoom} from './edge-stream-room';
 import {createEdgeStreamCapture} from './edge-stream-capture';
 import {createClipPictureRate} from './clip-picture-rate';
-import {startDualPicturePublisher} from './dual-picture-publisher';
+import {startDualPicturePublisher,livePictureClock} from './dual-picture-publisher';
 import {createStreamViewer,type StreamViewerSnapshot} from './stream-viewer';
 import {readStreamingConfig} from './streaming-config';
 import {createFollowQuestionSetting,savedFollowQuestion} from './follow-question';
@@ -2990,7 +2990,10 @@ async function startClipPublisher(stream: MediaStream, options: PublisherOptions
       }
     }};
   if(role==='host'&&edgeRoom&&(draft||captureChoice==='display')){
-    return startDualPicturePublisher(stream,nominal,picturePublishers,selection);
+    // A replay title can establish football after the tab has started.
+    // Measure the two clock bounds at startup. Only football can request the copy.
+    const timeLive=!draft&&captureChoice==='display';
+    return startDualPicturePublisher(stream,nominal,timeLive?{...picturePublishers,liveNow:()=>performance.now()}:picturePublishers,selection);
   }
   return startPublisher(stream,{...nominal,onObject:async part=>{await options.onObject(part);edgeCapture.observe(part,options.signal)}});
 }
@@ -3085,7 +3088,12 @@ function finishBreakAudio(id:string,reason:'ended'|'error'){
  });
 }
 const hostSharing=createHostSharingState();
-const moments=createClipContextMoments({fusedGoals:footballEventProfile,chanceCues:footballMoments,spokenCues:()=>!dramaProfile()&&(!highlights.enabled||footballEventProfile()||programmeListing.profile()==='boxing'),eventPadding:(start,end)=>dramaProfile()?dramaScreen.padding(start,end):undefined,pacing:highlights.enabled?highlightPacing(highlights,()=>true,{suppressed:programmeAdActive,blocked:programmeAdOverlaps}):{...RICHER_PACING,suppressed:programmeAdActive,blocked:programmeAdOverlaps},retainedFragment:()=>editorClipSource?.retry(),retainScoreContext:scoreWatchOn,retainEditorContext:()=>!!editorClipSource&&sparseNonFootballWriting()&&$<HTMLInputElement>('commentary-opt-in').checked,captureEnded:kind=>{if(kind==='video')hostSharing.set(roomId,'stopped');captureEndedKind=kind;renderClips()},captureEarliest,captureWords:()=>captureWords(captureChoice),captureAccepted:stream=>{
+const moments=createClipContextMoments({
+ liveGoalSource:selection=>{
+   const clock=livePictureClock(selection);
+   if(clock&&role==='host'&&captureChoice==='display'&&footballEventProfile())return edgeRoom?.localGoalSource(clock);
+ },
+ fusedGoals:footballEventProfile,chanceCues:footballMoments,spokenCues:()=>!dramaProfile()&&(!highlights.enabled||footballEventProfile()||programmeListing.profile()==='boxing'),eventPadding:(start,end)=>dramaProfile()?dramaScreen.padding(start,end):undefined,pacing:highlights.enabled?highlightPacing(highlights,()=>true,{suppressed:programmeAdActive,blocked:programmeAdOverlaps}):{...RICHER_PACING,suppressed:programmeAdActive,blocked:programmeAdOverlaps},retainedFragment:()=>editorClipSource?.retry(),retainScoreContext:scoreWatchOn,retainEditorContext:()=>!!editorClipSource&&sparseNonFootballWriting()&&$<HTMLInputElement>('commentary-opt-in').checked,captureEnded:kind=>{if(kind==='video')hostSharing.set(roomId,'stopped');captureEndedKind=kind;renderClips()},captureEarliest,captureWords:()=>captureWords(captureChoice),captureAccepted:stream=>{
  captureEndedKind=undefined;
  hostSharing.set(roomId,'active');
  const sourceMenu=document.getElementById('source-choice') as HTMLSelectElement|null;

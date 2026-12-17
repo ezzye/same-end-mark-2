@@ -132,9 +132,18 @@ export function protectUncertainScore(post:EditorPost,profile:EditorProfile,snap
 export const SCORER_NOTE='The call mentions two names together. Omit the scorer and personal statistics unless a separate cited clause identifies the finisher.';
 const jointCredit=/\bgoal\s+for\s+([\p{L}’'-]+)\s+(?:[\p{L}’'-]+\s+)?and\s+([\p{L}’'-]+)/giu;
 const commonWord=/^(?:a|an|the|their|this|that|in|it|it['’]s|there|then|what|now|i|we|you|she|he|they|both|his|her|him|them|us|so|here|one|another|two)$/iu;
-const nameWord=/[\p{L}’'-]+/gu;
 const keyWord=(word:string)=>word.toLowerCase().replace(/['’]s$/u,'');
 const subject=/\b([\p{Lu}][\p{L}’'-]+(?:\s+[\p{Lu}][\p{L}’'-]+)?)\s+(?:(?:has |just |has just )?(?:scores?|scored|finishes|finished|nets|netted|taps in|tapped in)|(?:getting|gets|got) on the end)\b/gu;
+// A name in a report can belong to the player who crossed or celebrated.
+// Require a scoring construction before treating it as individual credit.
+const personalClaims=[
+ /\b(?:[Gg]oals? (?:for|by)|[Ss]corer (?:was|is)|[Cc]redited to)\s+([\p{Lu}][\p{L}’'-]+(?:\s+[\p{Lu}][\p{L}’'-]+)?)/gu,
+ /\b([\p{Lu}][\p{L}’'-]+(?:\s+[\p{Lu}][\p{L}’'-]+)?)(?:['’]s|\s+(?:has|gets|got|claims|claimed|bags|bagged|adds|added))\s+(?:(?:his|her|their|a|another|the|first|second|third|fourth|fifth|sixth|seventh|eighth|ninth|tenth|only|opening|winning|equalising|equalizing|late|early|\d+(?:st|nd|rd|th)?)\s+){0,3}(?:goals?|brace|hat-trick|equaliser|equalizer|winner|opener|finish|tap-in)\b/gu,
+ /\b([\p{Lu}][\p{L}’'-]+(?:\s+[\p{Lu}][\p{L}’'-]+)?)\s+(?:ends?|ended|breaks?|broke)\s+(?:(?:his|her|their|a|the)\s+)?(?:goal|scoring) drought\b/gu,
+];
+// A run onto a cross can prompt a check but is not evidence of a finish.
+// “Finished the match” and “finished wide” are not calls of a goal either.
+const namedFinish=/\b([\p{L}’'-]+(?:\s+(?!(?:has|just)\b)[\p{L}’'-]+)?)\s+(?:has )?(?:just )?(?:scores|scored|nets|netted|taps in|tapped in|(?:finishes|finished)(?=$|[.!;,]|\s+(?:from|with|at|into|past|off|the move|the chance|it|well|brilliantly|calmly|neatly)\b))\b/giu;
 export function unsupportedJointScorer(post:{headline:string;text:string;evidence:readonly {id:string;revision:number;quote:string}[]},snapshot:readonly TranscriptEntry[]):boolean{
  const paired=new Set<string>();
  for(const e of post.evidence){
@@ -146,17 +155,22 @@ export function unsupportedJointScorer(post:{headline:string;text:string;evidenc
  }
  if(!paired.size)return false;
  const copy=post.headline+'\n'+post.text;
- const claimed=new Set((copy.match(nameWord)??[]).map(keyWord).filter(word=>paired.has(word)));
- for(const [,who] of copy.matchAll(subject)){
+ const claimed=new Set<string>();
+ for(const pattern of [subject,...personalClaims])for(const [,who] of copy.matchAll(pattern)){
+  if(pattern!==subject&&!who.split(/\s+/u).some(word=>paired.has(keyWord(word))))continue;
   if(!/^(?:the |home |away |visitors|hosts|they\b|we\b|he\b|she\b|it\b)/iu.test(who)){
-   claimed.add(keyWord(who.split(/\s+/u).at(-1)!));
+   const words=who.split(/\s+/u).map(keyWord);
+   claimed.add(words.at(-1)!);
+   for(const name of words)if(paired.has(name))claimed.add(name);
   }
  }
  if(!claimed.size)return false;
  for(const e of post.evidence){
-  for(const clause of clauses(e.quote)){
+  const full=snapshot.find(t=>t.id===e.id&&t.revision===e.revision)?.text??e.quote;
+  for(const clause of clauses(full)){
    if(conditional.test(clause)||retrospective.test(clause)||goalDecisionPending(clause)||clause.includes('?'))continue;
-   for(const [,who] of clause.matchAll(/\b([\p{L}’'-]+(?:\s+[\p{L}’'-]+)?)\s+(?:has )?(?:just )?(?:scores|scored|nets|netted)\b/giu)){
+   for(const [call,who] of clause.matchAll(namedFinish)){
+    if(!e.quote.includes(call))continue;
     for(const word of who.split(/\s+/u))claimed.delete(keyWord(word));
    }
   }

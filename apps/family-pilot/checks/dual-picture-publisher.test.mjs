@@ -1,5 +1,5 @@
 import test from 'node:test';import assert from 'node:assert/strict';import {build} from 'esbuild';
-const built=await build({entryPoints:['src/dual-picture-publisher.ts'],bundle:true,platform:'node',format:'esm',write:false});const {startDualPicturePublisher}=await import('data:text/javascript;base64,'+Buffer.from(built.outputFiles[0].contents).toString('base64'));
+const built=await build({entryPoints:['src/dual-picture-publisher.ts'],bundle:true,platform:'node',format:'esm',write:false});const {startDualPicturePublisher,livePictureClock}=await import('data:text/javascript;base64,'+Buffer.from(built.outputFiles[0].contents).toString('base64'));
 const part=(kind,sequence,id)=>({kind,sequence,codecConfigId:id,bytes:new Uint8Array(100),track:'muxed',mediaStartMs:sequence*2000,durationMs:2000,mime:'video/mp4'});
 function setup({failLive=false}={}){
  const originalTracks=[{stops:0,stop(){this.stops++}}],cloneTracks=[{stops:0,stop(){this.stops++}}];const clone={getTracks:()=>cloneTracks},stream={getTracks:()=>originalTracks,clone:()=>clone};const saved=[],seen=[],calls=[],stops=[],added=[],removed=[],failed=[],finished=[],ctl=new AbortController();
@@ -135,4 +135,42 @@ test('switching from continuous capture to short drafts preserves the live encod
   assert.deepEqual(x.added,x.removed);
   assert.equal(x.cloneTracks[0].stops,1);
   assert.equal(x.originalTracks[0].stops,0);
+});
+
+test('the selected second encoder has its own origin, retired on replacement, a second initialisation or stop',async()=>{
+  for(const exit of ['stop','error','init']){
+    const x=setup(),sel=new AbortController(),start=x.deps.start;
+    let now=940;
+    x.deps.liveNow=()=>now;
+    x.deps.start=(stream,options)=>{
+      if(stream!==x.stream){
+        options.onMediaOrigin('earliest');now=1110;options.onMediaOrigin('latest');
+      }
+      return start(stream,options);
+    };
+    const p=await startDualPicturePublisher(x.stream,x.opts,x.deps,sel.signal);
+    const live=x.calls.find(c=>c.type==='live').o;
+    const id=livePictureClock(sel.signal);
+    assert.equal(id.codecConfigId,'live');
+    assert.equal(id.originEarliestMonoMs,940);assert.equal(id.originLatestMonoMs,1110);
+    assert.equal(id.current(),true);
+    assert.equal(livePictureClock(x.ctl.signal),undefined);
+    assert.notEqual(live.onMediaOrigin,x.opts.onMediaOrigin);
+    if(exit==='stop')sel.abort();
+    if(exit==='error')live.onState('error','no longer live');
+    if(exit==='init')await live.onObject(part('init',0,'different'));
+    assert.equal(id.current(),false);assert.equal(livePictureClock(sel.signal),undefined);
+    sel.abort();await p.stop();
+  }
+});
+
+test('an unmeasured or missing second encoder leaves the live picture alone and offers no backup',async()=>{
+  for(const failLive of [false,true]){
+    const x=setup({failLive}),sel=new AbortController();
+    x.deps.liveNow=()=>{throw Error('observer unavailable')};
+    const p=await startDualPicturePublisher(x.stream,x.opts,x.deps,sel.signal);
+    assert.equal(livePictureClock(sel.signal),undefined);
+    assert.equal(x.seen[0].id,failLive?'saved':'live');
+    sel.abort();await p.stop();
+  }
 });

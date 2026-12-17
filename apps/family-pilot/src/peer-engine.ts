@@ -992,7 +992,9 @@ export function createObjectPeerEngine<T extends ObjectTrack>(options: ObjectPee
    }
   },
   readCached(d){
-    const entry=!closed&&get(d.infoHash);
+    // An editorial read must not keep a fragment alive or reorder live delivery's cache.
+    const entry=!closed&&cache.get(d.infoHash);
+    if(entry&&(options.expireInit||entry.descriptor.kind!=='init')&&Date.now()-entry.touched>(options.cacheTtlMs??TTL))return;
     if(entry&&entry.descriptor.sha256===d.sha256&&entry.bytes.length===d.lengthBytes)return entry.bytes.slice();
   },
   has(hash){return !closed && !!get(hash);},peek(hash){if(closed)return false;purge();return cache.has(hash);},inspectCache(hash){if(closed)return false;const entry=cache.get(hash);return !!entry&&(!(options.expireInit||entry.descriptor.kind!=='init')||Date.now()-entry.touched<=(options.cacheTtlMs??TTL));},drop(hash){const e=cache.get(hash);if(e){cache.delete(hash);cacheBytes-=e.bytes.length;report()}},closePeer(id){preparingPeers.delete(id);repair?.forget(id);stop(id,'closed',undefined,new PeerFetchUnavailable('peer closed'));},revokeServe(id,hash){const l=links.get(id);if(!l)return;const s=l.slots.find(slot=>slot.transfer?.serving&&slot.transfer.hash===hash),t=s?.transfer;if(!s||!t)return;
