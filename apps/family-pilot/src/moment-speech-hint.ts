@@ -38,8 +38,9 @@ export function isFootballDecisionCue(text:string):boolean{
 }
 
 export function isFootballMomentCue(text:string):boolean{
- return isFootballChanceCue(text)||isFootballDecisionCue(text)||text.split(/[.!?;]+/u).some(clause=>
-  !/\b(?:if|maybe|might|could|no|not|never|replay|earlier|last (?:week|season|match|game))\b/iu.test(clause)&&
+ // Keep a question mark with the call it qualifies, even before another attack.
+ return isFootballChanceCue(text)||isFootballDecisionCue(text)||(text.match(/[^.!?;]+\??/gu)??[]).some(clause=>
+  !/\b(?:if|maybe|might|could|no|not|never|replay|earlier|last (?:week|season|match|game))\b|\?/iu.test(clause)&&
   (isGoalEventCue(clause)||/^\s*goal\s*$/iu.test(clause)||/\b(?:scores (?:for|to (?:put|give|make))|scores!|fires? (?:it )?into the net)\b/iu.test(clause)));
 }
 /** A run can announce a chance before the same play's result is spoken. */

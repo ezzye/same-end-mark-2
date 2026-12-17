@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {webcrypto} from 'node:crypto';
 import 'fake-indexeddb/auto';
+import {IDBFactory} from 'fake-indexeddb';
 import {build} from 'esbuild';
 Object.defineProperty(globalThis,'crypto',{configurable:true,value:webcrypto});
 const built=await build({stdin:{contents:`export * from './src/social-feed-disk'; export * from './checks/fixtures/saved-media-scope.mjs';export {createSourceIdentity,randomKey} from './src/authority';export {signClipCard} from './src/clip-contract';export {signClipRenditionCard} from './src/clip-rendition-contract';export {signClipStillCard} from './src/clip-still-contract';export {signClipAudioAssetCard} from './src/clip-audio-asset-contract';export {createClipRoom} from './src/clip-room';export {signClipAudioProof} from './src/clip-caption-room';export {createProgrammePositions,formatProgrammeAge} from './src/programme-position';`,resolveDir:process.cwd(),loader:'ts'},bundle:true,platform:'node',format:'esm',write:false});
@@ -204,6 +205,51 @@ test('damaged or orphaned private positions are removed without losing the post'
  db.close();store.close();await deleteSocialFeedDisk(f.room,f.identity.publicKey);
 });
 
+
+test('expired videos in past rooms cannot block a new goal, but live posts still have their global limit',async t=>{
+ const original=globalThis.indexedDB;
+ globalThis.indexedDB=new IDBFactory();
+ t.after(()=>{globalThis.indexedDB=original});
+ const start=Date.now();
+ let now=start;
+ t.mock.method(Date,'now',()=>now);
+ const past=await fixture(),current=await fixture(),live=await fixture();
+ const store=await open(current),other=await open(live);
+ t.after(()=>{store.close();other.close()});
+ const db=await new Promise((resolve,reject)=>{
+  const r=indexedDB.open('same-end-social-feed-v1');r.onsuccess=()=>resolve(r.result);r.onerror=()=>reject(r.error);
+ });
+ t.after(()=>db.close());
+ const ns=f=>JSON.stringify([f.room,f.identity.publicKey]);
+ const count=()=>new Promise((resolve,reject)=>{
+  const r=db.transaction('posts').objectStore('posts').count();r.onsuccess=()=>resolve(r.result);r.onerror=()=>reject(r.error);
+ });
+ // Four previous rooms containing 64 valid, independently signed cards each.
+ const rows=[];
+ for(let i=0;i<4;i++){
+  const f=i===0?past:await fixture();
+  const {signature,...base}=f.parent;
+  for(let j=0;j<64;j++){
+   const parent=await signClipCard({...base,clipId:randomKey(),expiresAtMs:start+(i===0&&j===0?1:30_000)},f.identity.privateKey);
+   rows.push({ns:ns(f),id:parent.clipId,record:{...f.record,parent}});
+  }
+ }
+ await new Promise((resolve,reject)=>{
+  const tx=db.transaction('posts','readwrite');
+  for(const row of rows)tx.objectStore('posts').put(row);
+  tx.oncomplete=resolve;tx.onabort=()=>reject(tx.error);
+ });
+ await assert.rejects(store.savePost(current.record),/Saved post limit reached/);
+ assert.equal(await count(),256);
+ now=start+1;
+ await store.savePost(current.record);
+ assert.equal(await count(),256);
+ assert.deepEqual((await store.posts()).map(r=>r.parent.clipId),[current.parent.clipId]);
+ await assert.rejects(other.savePost(live.record),/Saved post limit reached/);
+ const old=await open(past);
+ try{assert.deepEqual((await old.posts()).map(r=>r.parent.clipId).sort(),rows.slice(1,64).map(r=>r.id).sort())}
+ finally{old.close()}
+});
 
 test('replacement removes exact signed displaced post and position atomically, preserving unrelated data',async()=>{
  const f=await fixture(),other=await fixture(),store=await open(f),otherStore=await open(other),positions=createProgrammePositions();

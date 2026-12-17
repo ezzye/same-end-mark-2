@@ -127,6 +127,8 @@ export interface PublisherOptions {
   signal: AbortSignal; width?: number; height?: number; frameRate?: number;
   /** Use native track timestamps instead of the fixed-rate sampling timer. */
   videoFrameTiming?: 'native';
+  /** Keep the fixed sampling timer but store sub-frame offsets in the local recording. */
+  preciseClipTiming?: boolean;
   videoBitrate?: number; audioBitrate?: number; fragmentSeconds?: number;
   /** Presentation time of encoded AAC packets for local clip capture diagnostics. */
   onAudioPacket?: (mediaSeconds: number) => void;

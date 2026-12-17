@@ -78,6 +78,8 @@ test('football cues: goals, clear chances, a penalty given, a sending-off and th
   'The final whistle goes.','A red card for Rashford.','The referee points to the penalty spot.','Penalty to Spain!','It’s a penalty.','The referee gives a penalty.','He is sent off.','That is a second yellow and he walks.','They are down to ten men.','The penalty is overturned.'])assert.ok(m.isFootballMomentCue(line),line);
  for(const line of ['That replay was of a goal for Spain.','A shot might go just wide.','He goes down in the penalty area.','They appeal for a penalty.','Spain want a penalty there.','That could be a red card.','No penalty, says the referee.','He was not sent off.','Five minutes until the final whistle would suit them.','A corner for Spain.'])assert.ok(!m.isFootballMomentCue(line),line);
  assert.ok(m.isFootballDecisionCue('The final whistle goes.'));assert.ok(!m.isFootballDecisionCue('Goal for Spain!'),'a goal is not a decision cue');
+ assert.equal(m.isFootballMomentCue('Ward scores from the rebound?'),false);
+ assert.equal(m.isFootballMomentCue('Is it in? Ward scores on the rebound!'),true);
 });
 
 // The live desk, as editor-desk.test.mjs drives it: a real signed room and the real controller; only the provider is scripted.

@@ -14,6 +14,15 @@ test('separates live and nominal streams, retains hooks only on nominal, and rel
  await live.onObject(part('media',1,'live'));await normal.onObject(part('media',1,'saved'));assert.deepEqual(x.seen.map(o=>o.id),['live','live']);assert.deepEqual(x.saved.map(o=>o.codecConfigId),['saved','saved']);
  await p.stop();assert.deepEqual(x.stops.sort(),['live','saved']);assert.equal(x.cloneTracks[0].stops,1);assert.equal(x.originalTracks[0].stops,0);assert.equal(x.removed.length,1);
 });
+test('the fine clip clock stays on the recording while both encoders sample at 25 frames per second',async()=>{
+ const x=setup();
+ const p=await startDualPicturePublisher(x.stream,{...x.opts,frameRate:25,videoFrameTiming:undefined,preciseClipTiming:true},x.deps);
+ try{
+  const live=x.calls.find(c=>c.type==='live').o,saved=x.calls.find(c=>c.type==='saved').o;
+  assert.equal(saved.preciseClipTiming,true);assert.equal(live.preciseClipTiming,undefined);
+  assert.equal(live.frameRate,25);assert.equal(saved.frameRate,25);
+ }finally{await p.stop()}
+});
 test('second encoder startup failure falls back to original nominal live stream',async()=>{
  const x=setup({failLive:true}),p=await startDualPicturePublisher(x.stream,x.opts,x.deps);assert.deepEqual(x.seen.map(o=>o.id),['saved']);assert.equal(x.added.length,0);assert.equal(x.cloneTracks[0].stops,1);await p.stop();assert.equal(x.originalTracks[0].stops,0);
 });

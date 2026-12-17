@@ -615,7 +615,7 @@ export function createClipContextMoments(deps:Dependencies) {
     const signal=r.childAbort.signal;
     const current=()=>valid(r)&&!signal.aborted&&!r.transitioning&&!adBreak()&&
       roundElapsed(job.at,now())<30000&&eventCurrent(r,job);
-    let attempts=1,liveConsidered=false,liveTried=false;
+    let attempts=1,liveConsidered=false,liveTried=false,liveProblem='';
     const mayRetry=()=>attempts<3&&current()&&roundElapsed(job.at,now())<15000;
     const retryAllowed=(parts:readonly MediaInput[])=>{
       if(!mayRetry()||!r.clock)return false;
@@ -626,7 +626,11 @@ export function createClipContextMoments(deps:Dependencies) {
       if(liveConsidered)return;
       liveConsidered=true;
       try{return await checkLiveGoal(r,job,mayRetry,()=>{liveTried=true;attempts++})}
-      catch{return undefined} // The live player keeps ownership even if its cache cannot supply a verified copy.
+      catch(error){
+        // Only the fixed explanation may leave the exporter.
+        if(liveTried)liveProblem=goalCheckProblem(error);
+        return undefined;
+      }
     };
     try{
       try{return await verifiedExport(job.objects,signal)}
@@ -668,7 +672,11 @@ export function createClipContextMoments(deps:Dependencies) {
       }
     }catch(error){
       if(!current())return;
-      const reason=recoverableGoal(job)?goalCheckProblem(error)+(liveTried?' The live copy also failed its check.':''):undefined;
+      const cause=goalCheckProblem(error);
+      const backup=!liveTried?'':!liveProblem?' The live copy could not cover the play.':
+        liveProblem==='The recorded video could not be checked.'?' The live copy also failed its check.':
+        liveProblem===cause?' We found the same problem in the live copy.':' The live copy failed a different check. '+liveProblem;
+      const reason=recoverableGoal(job)?cause+backup:undefined;
       if(r.exportState!=='verified')throw reason?Error(reason):error;
       // Preserve a proven recorder and its rolling history for the next cue.
       // Consecutive failed windows still switch to the backup recorder.

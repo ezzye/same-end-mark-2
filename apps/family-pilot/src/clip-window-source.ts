@@ -116,7 +116,12 @@ export function soundTimingRefused(error:unknown,objects:readonly MediaInput[]):
 /** Fixed, host-only explanations. Never render the encoder's exception,
  * packet positions, capture names or any source text. This grants no retry. */
 export function goalCheckProblem(error:unknown){
-    if(error instanceof TrackTimeError)return error.track==='audio'?'The sound timing was uneven.':'The picture timing was uneven.';
+    if(error instanceof TrackTimeError){
+        if(error.track==='audio')return 'The sound timing was uneven.';
+        if(error.message==='Gap or overlap in clip track')return 'There was a gap or overlap in the picture timing.';
+        if(error.message==='Unsupported video packet duration')return 'One frame lasted longer than a quarter of a second.';
+        return 'The picture timestamps went backwards.';
+    }
     const reason=error instanceof Error?error.message:'';
     if(/^Fragment start does not match metadata|^Final fragment end does not match metadata$/.test(reason))
         return 'The recording did not match its time markers.';

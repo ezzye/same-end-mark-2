@@ -37,11 +37,23 @@ export type ScoreWatchChange = {
   /** The last sample that read the old score, and the first that read the new one. The goal lies between, or a
    * little before the first: a broadcaster changes the board some seconds after the ball goes in. */
   lastOldMs:number; firstNewMs:number; settledMs:number;
+  /** Earlier matching vote during a flicker. Local timing only, never score evidence. */
+  firstVoteMs?:number;
 };
 
 // An optional local timing estimate for the video cutter. It is never part
 // of a vote or transmitted as evidence for a score.
 export type ScoreWatchCut = ScoreWatchChange & {playMs?:number};
+
+/** Host only. A change is not proof of a finish. Admission to the recorder
+ * can still be followed by a failed timing check or a duplicate being dropped. */
+export function scoreWatchProgress(suggested:number,accepted:number){
+  if(!suggested)return '';
+  const first=suggested===1?'The scoreboard suggested a possible goal.':
+    `The scoreboard suggested ${suggested} possible goals.`;
+  if(!accepted)return first+' No new clip was queued from those readings.';
+  return first+' The recorder accepted '+(suggested===1?'it':String(accepted))+' for checking.';
+}
 
 export const SCORE_WATCH_VOTES=3, SCORE_WATCH_WINDOW=5, SCORE_WATCH_SPAN_MS=90_000;
 const WITHDRAW_MS=180_000, RESETTLE_MS=120_000, MAX_PAIRS=16;
@@ -131,10 +143,15 @@ export function createScoreWatch(options:{onChange:(change:ScoreWatchChange)=>vo
         settled={...now,lastSeenMs:atMs};
         if(total(now)<=high){last=undefined;return}
         high=total(now);
+        // A three-of-five vote can contain a stray return to the old score.
+        // Keep the vote, but date the change with two different frames. A
+        // zero-width bracket would silently lose the only cut of this goal.
+        const after=agree.filter(r=>r.atMs>before.lastSeenMs);
         // Settle the new baseline even when the intervening footage is missing.
-        if(skippedPlay(votes(before.homeGoals,before.awayGoals),agree)){last=undefined;return}
+        if(!after.length||skippedPlay(votes(before.homeGoals,before.awayGoals),after)){last=undefined;return}
         const change:ScoreWatchChange={...fixture,fromHome:before.homeGoals,fromAway:before.awayGoals,toHome:now.homeGoals,toAway:now.awayGoals,
-          lastOldMs:before.lastSeenMs,firstNewMs:Math.max(before.lastSeenMs,agree[0].atMs),settledMs:atMs};
+          lastOldMs:before.lastSeenMs,firstNewMs:after[0].atMs,settledMs:atMs,
+          ...(agree[0].atMs<before.lastSeenMs?{firstVoteMs:agree[0].atMs}:{})};
         last={change,before};
         tell(options.onChange,change);
         return;
@@ -149,12 +166,25 @@ export function createScoreWatch(options:{onChange:(change:ScoreWatchChange)=>vo
       }
       settled={...now,lastSeenMs:atMs};last=undefined;
     },
-    /** A score other than the settled one has been read and is short of the votes to settle it. */
-    pending:()=>!!settled&&reads.length>0&&(reads.at(-1)!.homeGoals!==settled.homeGoals||reads.at(-1)!.awayGoals!==settled.awayGoals),
+    /** Check a different score promptly. Allow one recent return to the old
+     * score after a single-goal change without dropping back to slow polls. */
+    pending(){
+      const current=reads.at(-1),prior=reads.at(-2);
+      if(!settled||!current)return false;
+      if(!same(current,settled))return true;
+      return !!prior&&lastMs-prior.atMs<=10_000&&prior.homeGoals>=settled.homeGoals&&
+        prior.awayGoals>=settled.awayGoals&&total(prior)===total(settled)+1;
+    },
     /** A previously settled score can remain in memory while a replay or a new layout hides the board. */
     tracking:(atMs:number)=>!!settled&&atMs>=settled.lastSeenMs&&atMs-settled.lastSeenMs<=30_000,
     state:()=>({fixture:fixture&&{...fixture},score:settled&&{homeGoals:settled.homeGoals,awayGoals:settled.awayGoals},readings:reads.length}),
   };
+}
+
+/** The first matching sample in a short, mixed vote. Do not rewind to a
+ * much older sighting of the same score during another passage of play. */
+export function earlyScoreVote({firstVoteMs:first,lastOldMs,firstNewMs}:ScoreWatchChange){
+  return first!==undefined&&Number.isFinite(first)&&first>=0&&first<lastOldMs&&firstNewMs-first<=18_000?first:undefined;
 }
 
 /**
@@ -172,7 +202,12 @@ export function scoreWatchCall(change:ScoreWatchCut) {
   // With ~38s available, aim for ~35s before the changed reading and
   // ~3s after. A long gap or very late confirmation limits the rewind.
   const fallback=Math.max(0,Math.min(lastOldMs+2_000,Math.max(firstNewMs-16_000,lastOldMs-9_000,settledMs-62_000)));
-  const callMs=located?playMs:fallback;
+  // The score can flicker back to the old value. In a short burst the
+  // earliest matching frame can already be well after the shot. Keep
+  // roughly ten seconds beyond that frame, not the whole confirmation
+  // delay. Never rewind to a lone old reading from a different passage.
+  const first=earlyScoreVote(change);
+  const callMs=located?playMs:first!==undefined?Math.min(fallback,Math.max(0,first-10_000,settledMs-62_000)):fallback;
   const endMs=Math.min(callMs+12_000,settledMs);
   if(endMs<=callMs)return;
   return {callMs,startMs:callMs-12_000,endMs};

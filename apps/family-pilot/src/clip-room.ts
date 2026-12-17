@@ -67,8 +67,10 @@ export function createClipRoom(added?:(card:ClipCard,via?:'peer'|'tracker')=>voi
   void store.savePost(record,displaced).then(()=>{
    if(feed!==store)return;
    for(const victim of displaced)if(displacedPosts.get(victim.clipId)===victim)displacedPosts.delete(victim.clipId);
-  }).catch(()=>{
-   if(ctx===c&&feed===store)c.storageStatus?.('Post context could not be saved. It remains available in this page.');
+  }).catch(error=>{
+   if(ctx===c&&feed===store)c.storageStatus?.(error instanceof Error&&error.message==='Saved post limit reached'
+    ?'This browser has reached the saved post limit. New post details are available only in this page.'
+    :'Post context could not be saved. It remains available in this page.');
   });
  }
 const syncing=new Map<string,symbol>(), restoreAnnouncements=new Map<string,Set<string>>(), lastSync=new Map<string,{wall:number;mono:number}>();const diskOnly=new Set<string>(), evictedDiskCards=new Map<string,number>();const cards=new Map<string,ClipCard>(),stored=new Map<string,Stored>(),availability=new Map<string,Map<string,HolderClaim>>(), pins=new Map<string,Set<symbol>>();let used=0, lastRefresh: {wall:number;mono:number}|undefined;

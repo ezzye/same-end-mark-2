@@ -74,6 +74,9 @@ test('a real source key cannot inadvertently sign an invented scoring caption th
  peer.receive('peer',sent[0]);assert.equal(peer.recognitions()[0].text,text);
  const result={model:'deepseek-flash',text:'City scored the winning goal.',evidence:[reference]};
  assert.equal(await source.publish(card,result,[sample]),undefined);
+ for(const level of ['The visitors draw level.','The finish brings the game level.','They are back on terms.','It is all square.']){
+  assert.equal(await source.publish(card,{...result,text:level},[sample]),undefined,level);
+ }
  assert.equal(sent.length,1);assert.equal(source.list().length,0);
  const supported={...result,text:'The goalkeeper stopped a low shot.'};
  await source.publish(card,supported,[sample]);assert.equal(sent.length,2);

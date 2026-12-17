@@ -1,5 +1,5 @@
 import type {VideoSample} from 'mediabunny';
-import type {ScoreWatchChange} from './score-watch';
+import {earlyScoreVote,type ScoreWatchChange} from './score-watch';
 
 // A broadcast often leaves the wide view of play for a close-up. This can
 // place a late scoreboard vote. It cannot identify a goal, a player or a score.
@@ -58,8 +58,12 @@ export function createFootballPictureClock(){
       finally{canvas?.clearRect(0,0,WIDTH,HEIGHT)}
     },
     locate(change:ScoreWatchChange,afterMs=0){
-      const {firstNewMs,lastOldMs,settledMs}=change;
-      if(firstNewMs<=lastOldMs||settledMs<firstNewMs)return;
+      const {settledMs}=change;
+      if(change.firstNewMs<=change.lastOldMs||settledMs<change.firstNewMs)return;
+      // For a flicker, search up to the first vote. Later close-ups can
+      // already be replays. Keep the confirmed bracket for the voter.
+      const firstNewMs=earlyScoreVote(change)??change.firstNewMs;
+      const lastOldMs=Math.min(change.lastOldMs,firstNewMs);
       // If a quick board changes while the camera is still on wide play,
       // keep about six seconds for the finish and reaction. Never move a
       // long-gap vote past its old score bracket on a later replay.

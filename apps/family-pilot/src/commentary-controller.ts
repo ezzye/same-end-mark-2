@@ -2,7 +2,7 @@ import {isFootballChanceCue,isFootballChanceSetupOnly,isFootballMomentCue} from 
 import {readableCorrection,readableNarrative} from './public-narrative';
 import {isSharerEditorAdvertising} from './editor-ad-policy';
 import {isGoalEventCue} from './goal-event-cue';
-import {goalDecisionPending,protectUncertainScore,SCORER_NOTE,unsupportedJointScorer} from './editor-uncertain-score';
+import {goalDecisionPending,protectUncertainScore,SCORER_NOTE,unsupportedJointScorer,EQUALISER_NOTE,unsupportedEqualiser} from './editor-uncertain-score';
 import {correctionAfter,isCorrectionCue,MAX_COMMENTARY_WINDOW_MS} from './commentary-window';
 import {withScoreLine} from './score-line';
 import {editorialWindow,repeatsAcceptedResult} from './commentary-editorial';
@@ -219,8 +219,11 @@ export function createCommentaryController(){
     // The room reads reporting, not the transcript: copied speech gets one request for the Editor's own words and is never published (ADR-111).
     const verbatim=desk.ownWords===true&&isVerbatimPost(post,snapshot);
     if(verbatim)faults.unshift(OWN_WORDS_NOTE);
-    const disputedScorer=desk.profile()==='football'&&post.kind!=='quote'&&post.kind!=='correction'&&!!post.text&&unsupportedJointScorer(post,snapshot);
+    const footballClaim=desk.profile()==='football'&&post.kind!=='quote'&&post.kind!=='correction'&&!!post.text;
+    const disputedScorer=footballClaim&&unsupportedJointScorer(post,snapshot);
+    const disputedLevel=footballClaim&&unsupportedEqualiser(post,snapshot,freshIds);
     if(disputedScorer)faults.unshift(SCORER_NOTE);
+    if(disputedLevel)faults.unshift(EQUALISER_NOTE);
     // The passage was read and noted, and is not sent: the page keeps only the moments.
     let roundUps=true;try{roundUps=desk.roundUps?.()!==false}catch{roundUps=true}
     let notableGapMs=0;try{notableGapMs=Number(desk.notableGapMs?.())||0}catch{notableGapMs=0}
@@ -250,7 +253,7 @@ export function createCommentaryController(){
     const now=performance.now(),routine=post.significance===1&&post.kind!=='correction'&&!(desk.profile()==='drama'&&post.kind==='quote');
     // A second style failure is published only when the substance matters more than the style.
     const publishable=!heldBack&&!!post.text&&!verbatim&&post.evidence.some(e=>freshIds.has(e.id))&&!repeatsAcceptedResult(post,lastResult)&&!(failedTwice&&(thin||post.significance<3&&post.kind!=='correction'))&&!(routine&&now-lastKeyAt<KEY_MOMENT_QUIET_MS);
-    if(disputedScorer){markOmitted(c);status(c,'Waiting');return}
+    if(disputedScorer||disputedLevel){markOmitted(c);status(c,'Waiting');return}
     if(publishable&&valid()){
      // A developing post replaces the earlier one in place; if that is no longer possible it is published as new.
      // The app, not the model, states the score, and only from the sharer's own screen. Corrections and quotes are the speakers' words and stay untouched.

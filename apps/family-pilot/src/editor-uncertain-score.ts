@@ -1,4 +1,5 @@
 import {isGoalEventCue} from './goal-event-cue';
+import {levelResult} from '../clip-caption-evidence.mjs';
 import {isCorrectionCue,MAX_COMMENTARY_WINDOW_MS} from './commentary-window';
 import type {EditorPost,EditorProfile} from './commentary-contract';
 import type {TranscriptEntry} from './transcript-room';
@@ -28,6 +29,35 @@ export const goalDecisionPending = (text:string) =>
 
 const clauses=(s:string)=>(s.match(/[^.!?]+[.!?]+|[^.!?]+$/gu)??[]).map(x=>x.trim());
 const normalized=(s:string)=>s.replace(/[.!?]+$/u,'').trim().toLowerCase();
+
+// An attempt to equalise can be a real chance without changing the score.
+// Require the result in the cited words AND their full signed context.
+export const EQUALISER_NOTE='A chance or a save does not establish an equaliser. Describe the supported play without a goal or score change unless the cited commentary clearly confirms it.';
+const levelNoun=/\bequali[sz]er\b/iu;
+const scoringNoun=/\b(?:(?:scor(?:e|es|ed)|grabs?|gets?|got|finds?|found|nets?|strikes?|hits?|heads? in|it's|it’s|it is) (?:an?|the) (?:\w+ )?equali[sz]er|equali[sz]er (?:arrives|comes|stands|counts))\b/iu;
+const notLevel=/\b(?:chance (?:for|of|to)|opportunity (?:for|to)|almost|nearly|close to|looking for|searching for|trying to|needs?|wants?|seeks?|hopes?|aims?|den(?:y|ies|ied)|prevent(?:s|ed)?|stop(?:s|ped)?|keeps? out|kept out|no|not|never|without|would|might|could|if|unless|should|may|will|earlier|elsewhere|another game|other match|last (?:game|week|season)|replay|on points|on aggregate)\b|n['’]t\b|\?/iu;
+const levelDisputed=(line:string)=>goalDecisionPending(line)||/\b(?:disallowed|ruled out|chalked off|overturned)\b/iu.test(line);
+function announcesLevel(line:string) {
+ return !notLevel.test(line)&&!levelDisputed(line)&&!retrospective.test(line)&&
+   (levelResult.test(line)||scoringNoun.test(line)||/\b(?:it['’]s|it is|that['’]s|that is|makes? it|now) (?:one|two|three|four|five)[ -]all\b/iu.test(line));
+}
+export function unsupportedEqualiser(post:Pick<EditorPost,'headline'|'text'|'evidence'>,snapshot:readonly TranscriptEntry[],freshIds?:ReadonlySet<string>){
+ if(![post.headline,...clauses(post.text)].some(s=>(levelResult.test(s)||levelNoun.test(s))&&!notLevel.test(s)&&!levelDisputed(s)))return false;
+ // A live call must concern the current play. A round-up can cite earlier passages.
+ if(freshIds&&snapshot.some(t=>freshIds.has(t.id)&&levelDisputed(t.text)))return true;
+ return !post.evidence.some(e=>{
+  if(freshIds&&!freshIds.has(e.id))return false;
+  const entry=snapshot.find(t=>t.id===e.id&&t.revision===e.revision);
+  if(!entry||!e.quote||!entry.text.includes(e.quote)||levelDisputed(entry.text))return false;
+  const signed=clauses(entry.text);
+  // Earlier words in this play can carry an unresolved flag, even when
+  // only the later scoring call was selected for the new post.
+  const recentFlag=snapshot.some(t=>t!==entry&&t.startMs<entry.startMs&&
+    entry.startMs-t.endMs<=MAX_COMMENTARY_WINDOW_MS&&levelDisputed(t.text));
+  if(recentFlag&&!signed.some(s=>/^(?:the )?(?:goal|equali[sz]er) (?:stands|counts|is confirmed)[.!]*$/iu.test(s)&&e.quote.includes(s)))return false;
+  return clauses(e.quote).some(q=>announcesLevel(q)&&signed.some(s=>s.includes(q)&&announcesLevel(s)));
+ });
+}
 
 function infersScorePosition(post:EditorPost) {
  const quoted=post.evidence.flatMap(e=>clauses(e.quote)).map(normalized);

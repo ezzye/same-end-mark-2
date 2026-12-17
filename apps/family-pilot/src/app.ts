@@ -65,7 +65,7 @@ import type {ScoreChangeReading, ScreenScoreObservation} from './score-change-de
 import {createProgrammeEventFusion,type ProgrammeEvent,type ProgrammeEventInput} from './programme-event-fusion';
 import {createDramaScreen} from './drama-screen';
 import {createFootballPictureClock} from './football-picture';
-import {createScoreWatch,scoreWatchCall,type ScoreWatchChange} from './score-watch';
+import {createScoreWatch,scoreWatchCall,scoreWatchProgress,type ScoreWatchChange} from './score-watch';
 import {createScreenReading,currentScreenGraphic,screenReadingText,appendScreenReadingDraft,cropScreenReadingFrame,type ScoreRibbonHint,type ScreenReadingEngine} from './screen-reading';
 import {OCR_RUNTIME} from '../ocr-assets.mjs';
 import type {CommentaryEntry} from './commentary-room';
@@ -2358,6 +2358,7 @@ type HostProgrammeEvents={
  /** Score transitions offered to the recorder, indexed by the frames that bracket the change. */
  scoreClips:ScoreClipEvidence[];
  lastVotedChangeMs?:number;
+ votedSuggestions:number; acceptedSuggestions:number;
  picture:ReturnType<typeof createFootballPictureClock>;
 };
 let hostProgrammeEvents:HostProgrammeEvents|undefined;
@@ -2370,6 +2371,7 @@ function setProgrammeEventSource(source?:TranscriptSource,programmeChanged=false
  const capture:HostProgrammeEvents={
   id:randomKey(),startedAt:source.startedAt,signal:source.signal,owner:storyOwner,queue:[],sending:false,
   scoreCandidates:new Map(),handledScores:new Map(),scoreClips:[],picture:createFootballPictureClock(),
+  votedSuggestions:0,acceptedSuggestions:0,
   detector:createProgrammeEventFusion({football:footballEventProfile(),spokenLeadHighlights:footballMoments,goalTension:()=>footballMoments()&&highlights.goalTension===true,onScoringHighlight:(at,span,coarse,support)=>{
    if(!programmeEventsCurrent(capture))return;
    const origin=capture.startedAt;
@@ -2542,7 +2544,9 @@ let scoreWatchTrack:unknown;
 const scoreWatch=createScoreWatch({onChange:scoreWatchHighlight});
 function scoreWatchHighlight(change:ScoreWatchChange){
  const capture=hostProgrammeEvents;
- if(!capture||!programmeEventsCurrent(capture)||!scoreWatchOn()||!matchCurrent())return;
+ if(!capture||!programmeEventsCurrent(capture)||!scoreWatchOn())return;
+ capture.votedSuggestions++;
+ if(!matchCurrent())return;
  const origin=capture.startedAt;
  const play=capture.detector.scorePlayAt(change.lastOldMs-origin,change.firstNewMs-origin,capture.lastVotedChangeMs);
  const playMs=play===undefined?capture.picture.locate(change,origin+(capture.lastVotedChangeMs??0)):origin+play;
@@ -2551,7 +2555,7 @@ function scoreWatchHighlight(change:ScoreWatchChange){
  // The recorder compares this transition to footage actually published. A pending
  // numeric-score offer can still fail, and a withdrawn goal can recur much later.
  if(!call||call.callMs<capture.startedAt)return;
- moments.observeScoreWatch(change,playMs);
+ if(moments.observeScoreWatch(change,playMs))capture.acceptedSuggestions++;
 }
 const screenReading=createScreenReading({
  onRibbons(atMonoMs,ribbons,timing){
@@ -2601,6 +2605,11 @@ function showScreenReading(){
  if(s.phase==='watching'&&m.reads&&scoreWatchOn()){
   const following=scoreWatchTrack===screenReadingTrack&&scoreWatch.tracking(performance.now());
   status.textContent=(following?'Following the scoreboard for goal clips. ':'Waiting for a readable scoreboard for goal clips. ')+status.textContent;
+  const capture=hostProgrammeEvents;
+  if(capture&&programmeEventsCurrent(capture)){
+   const progress=scoreWatchProgress(capture.votedSuggestions,capture.acceptedSuggestions);
+   if(progress)status.textContent=progress+' '+status.textContent;
+  }
  }
  const graphic=currentScreenGraphic(s,Date.now());
  result.hidden=!graphic;text.textContent=graphic?`On screen: ${screenReadingText(graphic)}.`:'';
@@ -2993,6 +3002,8 @@ async function startClipPublisher(stream: MediaStream, options: PublisherOptions
     // A replay title can establish football after the tab has started.
     // Measure the two clock bounds at startup. Only football can request the copy.
     const timeLive=!draft&&captureChoice==='display';
+    // The separate live encoder keeps its existing settings.
+    if(timeLive)nominal.preciseClipTiming=true;
     return startDualPicturePublisher(stream,nominal,timeLive?{...picturePublishers,liveNow:()=>performance.now()}:picturePublishers,selection);
   }
   return startPublisher(stream,{...nominal,onObject:async part=>{await options.onObject(part);edgeCapture.observe(part,options.signal)}});

@@ -1,4 +1,4 @@
-import {createNativeFrameCadence} from './native-frame-cadence';
+import {captureTiming,createNativeFrameCadence} from './native-frame-cadence';
 import {TerminalAacFragment} from './terminal-aac-fragment';
 import {TerminalAudioGuard} from './terminal-audio-guard';
 import {trace} from './pipeline-trace';
@@ -72,7 +72,8 @@ async function startCapturePublisher(stream: MediaStream, options: PublisherOpti
   if (![width, height, frameRate, videoBitrate, audioBitrate, fragmentSeconds].every(n => Number.isFinite(n) && n > 0) || fragmentSeconds > 10) throw new Error('Invalid encoding settings.');
   if (!Number.isInteger(width) || !Number.isInteger(height) || width > 3840 || height > 2160 || frameRate > 60) throw new Error('Video dimensions or frame rate exceed the supported capture limits.');
   options.onState('starting', 'Preparing the live video encoder');
-  const preparedConfig = await prepareVideoEncoder(options.signal, {width,height,frameRate,bitrate:videoBitrate,variableFrameTiming:options.videoFrameTiming==='native'});
+  const timing=captureTiming(frameRate,options);
+  const preparedConfig = await prepareVideoEncoder(options.signal, {width,height,frameRate,bitrate:videoBitrate,variableFrameTiming:timing.variableFrameTiming});
   const videoConfig: VideoEncodingConfig = {codec: 'avc', fullCodecString: preparedConfig.codec, bitrate: videoBitrate, keyFrameInterval: fragmentSeconds, sizeChangeBehavior: 'contain', transform: {width, height, fit: 'contain', ...(options.videoFrameTiming==='native'?{process:createNativeFrameCadence(frameRate)}:{})}, onEncoderConfig: actual => {
     if(!sameProgrammeConfig(preparedConfig,actual)) throw Error('Live video encoder profile differs from preparation');
   }};
@@ -168,7 +169,7 @@ async function startCapturePublisher(stream: MediaStream, options: PublisherOpti
     ...(options.onVideoSample ? {onEncodedSample: sample=>{
       if(!options.signal.aborted&&!error&&!stopping)try{options.onVideoSample!(sample)}catch{/* An observer cannot interrupt encoding. */}
     }} : {}),
-    onEncodedPacket: packet => { observeOrigin(); observeVideo(packet);if(options.onMuxedTimingObject&&!timingFailed){if(videoPackets.length>=512)timingError(Error('Muxed video timing queue exceeded'));else{videoFirst ??= packet.timestamp;videoPackets.push({timestamp:packet.timestamp});}} }}, {frameRate: options.videoFrameTiming === 'native' ? null : frameRate, timestampBase: 'synced-zero'});
+    onEncodedPacket: packet => { observeOrigin(); observeVideo(packet);if(options.onMuxedTimingObject&&!timingFailed){if(videoPackets.length>=512)timingError(Error('Muxed video timing queue exceeded'));else{videoFirst ??= packet.timestamp;videoPackets.push({timestamp:packet.timestamp});}} }}, {frameRate: timing.sampleRate, timestampBase: 'synced-zero'});
   // Preserve the live input format. Forcing a format transform here activates
   // Mediabunny's five-second batch resampler, starving this live muxed stream.
   const observeAudio = packetObserver('audio-packet');
@@ -188,7 +189,7 @@ async function startCapturePublisher(stream: MediaStream, options: PublisherOpti
     onEncoderConfig: config => trace('audio-config', {sampleRate: config.sampleRate, channels: config.numberOfChannels}), onEncodedPacket: (packet, meta) => { observeOrigin(); observeAudio(packet);
       try { options.onAudioPacket?.(packet.timestamp); } catch { /* Local diagnostics. */ }
       experimentalAudio?.tap(packet, meta); }}, {timestampBase: 'synced-zero'}) : undefined;
-  output.addVideoTrack(v, options.videoFrameTiming==='native'?{}:{frameRate}); if (a) output.addAudioTrack(a);
+  output.addVideoTrack(v, timing.metadata); if (a) output.addAudioTrack(a);
   const abort = () => {
     if(options.onMuxedTimingObject&&!timingDone){timingFailed=true;videoPackets.length=0;videoInspector=undefined;settleTiming({state:'cancelled',detail:'Capture aborted'});}
     experimentalAudio?.cancel();

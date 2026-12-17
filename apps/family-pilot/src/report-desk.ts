@@ -4,7 +4,7 @@ import {breakCue,breakCueIn,type BreakCue} from './break-cue';
 import {randomKey} from './authority';
 import type {EditorPost,EditorProfile} from './commentary-contract';
 import {isSharerEditorAdvertising} from './editor-ad-policy';
-import {SCORER_NOTE,unsupportedJointScorer} from './editor-uncertain-score';
+import {SCORER_NOTE,unsupportedJointScorer,EQUALISER_NOTE,unsupportedEqualiser} from './editor-uncertain-score';
 import {isVerbatimPost} from './editor-own-words';
 import {readableReport} from './public-narrative';
 import type {TranscriptEntry} from './transcript-room';
@@ -312,6 +312,7 @@ export function createReportDesk(){
      // announcement retained with this summary, not the type of summary.
      if(summary==='full'&&pending)words.push(pending.proofs.map(p=>p.text).join(' '));
      if(unsupportedJointScorer(report,snapshot))faults.unshift(SCORER_NOTE);
+     if(unsupportedEqualiser(report,snapshot))faults.unshift(EQUALISER_NOTE);
      faults.unshift(...footballTimingFaults(report.headline+'\n'+report.text,words,summary));
     }
     if(faults.length){notes=faults;continue}

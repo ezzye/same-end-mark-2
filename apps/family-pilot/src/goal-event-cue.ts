@@ -33,6 +33,11 @@ export function isGoalEventCue(text: string): boolean {
   const natural = s.match(/(?:^|[.!?]\s*)goal\s*[,.:;…—–-]+\s*(?:they|he|she|[a-z]+|the (?:[a-z]+ ){0,3}(?:team|side|club))\s+scored\b(?!\s+(?:a\s+(?:great\s+)?deal|points?\s+on)\b)[^.!?]*/);
   if (natural && !conditional.test(natural[0])) return true;
 
+  // A parried shot and a finish can be described in the same call.
+  // A claim about a rebound is a cue for footage, never a confirmed score.
+  if (!conditional.test(s) && !/\b(?:replay|offside|flag|var|often|usually|every|another match|elsewhere|imagine|whenever)\b|\?/.test(s) &&
+      /(?:^|\bbut |\band )[\p{L}'-]+ scores (?:from|on) the rebound[.!]*$/u.test(s.trim())) return true;
+
   return (s.match(/[^.!?]+[.!?]?/g) || []).some(clause => !conditional.test(clause) && (
     /\bgoal\s+for\s+[a-z]/.test(clause) ||
     /\b(?:has|have|just)\s+scored\b/.test(clause) ||
