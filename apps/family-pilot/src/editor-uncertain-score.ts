@@ -141,9 +141,11 @@ const personalClaims=[
  /\b([\p{Lu}][\p{L}’'-]+(?:\s+[\p{Lu}][\p{L}’'-]+)?)(?:['’]s|\s+(?:has|gets|got|claims|claimed|bags|bagged|adds|added))\s+(?:(?:his|her|their|a|another|the|first|second|third|fourth|fifth|sixth|seventh|eighth|ninth|tenth|only|opening|winning|equalising|equalizing|late|early|\d+(?:st|nd|rd|th)?)\s+){0,3}(?:goals?|brace|hat-trick|equaliser|equalizer|winner|opener|finish|tap-in)\b/gu,
  /\b([\p{Lu}][\p{L}’'-]+(?:\s+[\p{Lu}][\p{L}’'-]+)?)\s+(?:ends?|ended|breaks?|broke)\s+(?:(?:his|her|their|a|the)\s+)?(?:goal|scoring) drought\b/gu,
 ];
-// A run onto a cross can prompt a check but is not evidence of a finish.
-// “Finished the match” and “finished wide” are not calls of a goal either.
-const namedFinish=/\b([\p{L}’'-]+(?:\s+(?!(?:has|just)\b)[\p{L}’'-]+)?)\s+(?:has )?(?:just )?(?:scores|scored|nets|netted|taps in|tapped in|(?:finishes|finished)(?=$|[.!;,]|\s+(?:from|with|at|into|past|off|the move|the chance|it|well|brilliantly|calmly|neatly)\b))\b/giu;
+const namedFinish=/\b([\p{L}’'-]+(?:\s+(?!(?:has|just|then)\b)[\p{L}’'-]+)?)\s+(?:has )?(?:(?:just|then) )?(scores|scored|nets|netted|taps in|tapped in|finishes|finished)\b/giu;
+// “Finished off” could introduce either “the move” or “target”. Require a
+// complete scoring phrase in both the full clause and the quoted passage.
+const scoringFinish=/^ (?:(?:off )?(?:the move|the chance)|(?:from (?:the|a) (?:cross|corner|pass|cut-?back))|(?:into (?:the )?(?:(?:top|bottom|far|near) )?(?:corner|net))|past the (?:goal)?keeper)(?=[.!]*$)/iu;
+const unsuccessfulAttempt=/\b(?:off[ -]target|side[ -]netting|over the bar|wide of|miss(?:es|ed)?|denied|sav(?:es|ed)|blocked|cleared|ruled out|doesn['’]t count)\b/iu;
 export function unsupportedJointScorer(post:{headline:string;text:string;evidence:readonly {id:string;revision:number;quote:string}[]},snapshot:readonly TranscriptEntry[]):boolean{
  const paired=new Set<string>();
  for(const e of post.evidence){
@@ -169,8 +171,11 @@ export function unsupportedJointScorer(post:{headline:string;text:string;evidenc
   const full=snapshot.find(t=>t.id===e.id&&t.revision===e.revision)?.text??e.quote;
   for(const clause of clauses(full)){
    if(conditional.test(clause)||retrospective.test(clause)||goalDecisionPending(clause)||clause.includes('?'))continue;
-   for(const [call,who] of clause.matchAll(namedFinish)){
-    if(!e.quote.includes(call))continue;
+   if(unsuccessfulAttempt.test(clause))continue;
+   for(const match of clause.matchAll(namedFinish)){
+    const [call,who,verb]=match;
+    const detail=/^finish/iu.test(verb)?scoringFinish.exec(clause.slice(match.index+call.length))?.[0]:'';
+    if(detail===undefined||!e.quote.includes(call+detail))continue;
     for(const word of who.split(/\s+/u))claimed.delete(keyWord(word));
    }
   }

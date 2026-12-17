@@ -875,3 +875,20 @@ test('a separate cited finish supports the scorer but a question, match ending o
  assert.equal(check('Liv Ward tapped in but was offside.','Liv Ward tapped in'),true);
  assert.equal(check('Ada Ward tapped in.','Ada Ward tapped in.'),true,'the surname alone cannot transfer credit');
 });
+
+test('a missed attempt after a joint goal call cannot identify the scorer, even with a shortened citation',()=>{
+ const disputed='Goal! A big goal for Ada and Liv.';
+ const check=(call,quote=call)=>unsupportedJointScorer({headline:'A goal',text:'Liv Ward scored from a cross.',
+    evidence:[{id:'one',revision:0,quote}]},[{id:'one',revision:0,text:disputed+' '+call}]);
+ for(const call of ['Liv Ward finished off target.','Liv Ward finishes off-target.','Liv Ward finished with a shot over the bar.',
+   'Liv Ward finished into the side netting.','Liv Ward finished at the wrong end.','Liv Ward finishes from the cross but the keeper saves.',
+   'Liv Ward finished it wide.','Liv Ward finished off the match on the bench.','Liv Ward tapped in but it was cleared off the line.']){
+   assert.equal(check(call,disputed+' '+call),true,call);
+   assert.equal(check(call,call.split(' ').slice(0,3).join(' ')),true,call);
+ }
+ assert.equal(check('Liv Ward finished from the cross.','Liv Ward finished'),true,'cite the words that establish the finish');
+ for(const call of ['Liv Ward finished off the move.','Liv Ward finishes from the cross!','Liv Ward finished into the bottom corner.',
+   'Liv Ward finished off target. Liv Ward then scored.']){
+   assert.equal(check(call),false,call);
+ }
+});

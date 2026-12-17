@@ -74,3 +74,18 @@ All six videos were about 38 seconds long. The lowest mean frame correlation was
 The follower joined in 8.730 and 4.154 seconds respectively. At the last live samples the browsers reported 11,128 and 11,280 frames and zero drops. Six separate admission checks with fresh rooms alternated builds in the order reference, revised, revised, reference, reference, revised. Reference times were 11.637, 11.615 and 11.619 seconds. Revised times were 11.612, 11.623 and 11.615 seconds. These include the observation interval. They show no clear difference in speed. All hosts were hidden, the follower connected, an unrelated profile did not see a listing and the temporary rooms were removed.
 
 The four commentary cases were repeated at 01:27:47–01:28:04 with the same decisions. The TypeScript check and all 6,484 local tests passed. These controlled results do not establish the rate of successful detection on different matches or prove why the original long run failed.
+
+## Scorer review and repeat on the release candidate
+
+The review of the preceding build found that “finished off target” could remove the scorer safeguard after a joint goal call. A new regression test failed on that sentence. The evidence now has to contain the words that make “finished” a scoring call. A shortened citation cannot erase a miss. The test covers off-target and blocked attempts, a match ending, shortened evidence, clear scoring phrases and a later independent goal.
+
+Six scripted examples were checked in both the host and follower feeds at 01:45:17–01:45:53. A supplied cross and two explicit finishes kept their names. Three other examples went back for revision. An ambiguous call, a shared surname and a missed shot each produced a team goal with no guessed scorer. The goal and cross were independently stated. A separate Editor read the delivered text and found no blocker. These checks did not test speech recognition, picture or sound. An initial 125-character fixture citation exceeded the 120-character limit and produced no post. The repeat used a valid shorter passage without changing the validator.
+
+TypeScript and 6,485 local tests passed. The first sandbox run could not listen on loopback or obtain the native system sample. The full rerun allowed both. The revised application SHA-256 was `fb76e43731d7a605783bd39f0008aa1c510702b27120413ab737fbcbd4bffad4`. The fault-injected host used `2bb8e54e5630763b55a0362bd73feea8b2f745e9f240e698c9c6fc951bf3adc6`.
+
+| Hidden host | UTC range | Admission | Finish positions for 3, 12 and 25 seconds of delay | Live frames | Live drops | Replay drops |
+| --- | --- | --- | --- | --- | --- | --- |
+| Normal | 01:43:34–01:54:19 | 8684 ms | 31.76 s, 23.88 s, 11.84 s | 11141 | 0 | 7 |
+| Forced picture faults | 01:43:56–01:54:42 | 4140 ms | 29.76 s, 23.84 s, 13.92 s | 11276 | 0 | 3 |
+
+Both runs delivered exactly three posts. The follower played each saved video and opened it again. Matching the seven adjacent frames located the finish in each. On the recovered 25-second delay, the viewer showed players lining up for the corner, play in the area and the run to celebrate. The score change fell beyond the selected clip. Five-second sound samples centred on all six matched shots carried the whistle, call and crowd. The live and replay frame counters measure separate players. This exercise deliberately repeated a known shot on one computer. It cannot substitute for observing a complete match on two laptops.
