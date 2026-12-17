@@ -1,5 +1,5 @@
 import test from 'node:test';import assert from 'node:assert/strict';import {build} from 'esbuild';
-const built=await build({stdin:{contents:"export {createClipContextMoments} from './src/clip-context-moments';export {createClipMoments} from './src/clip-moments';export {createClipPublicationBudget} from './src/clip-policy';export {planBaselineWindow} from './src/clip-window-plan';",resolveDir:process.cwd(),loader:'ts'},bundle:true,platform:'node',format:'esm',write:false});const {createClipContextMoments,createClipMoments,createClipPublicationBudget,planBaselineWindow}=await import('data:text/javascript;base64,'+Buffer.from(built.outputFiles[0].text).toString('base64'));
+const built=await build({stdin:{contents:"export {createScoreWatch} from './src/score-watch';export {createClipContextMoments} from './src/clip-context-moments';export {createClipMoments} from './src/clip-moments';export {createClipPublicationBudget} from './src/clip-policy';export {planBaselineWindow} from './src/clip-window-plan';",resolveDir:process.cwd(),loader:'ts'},bundle:true,platform:'node',format:'esm',write:false});const {createScoreWatch,createClipContextMoments,createClipMoments,createClipPublicationBudget,planBaselineWindow}=await import('data:text/javascript;base64,'+Buffer.from(built.outputFiles[0].text).toString('base64'));
 class Track extends EventTarget{constructor(kind){super();this.kind=kind;this.readyState='live'}stop(){this.readyState='ended'}}class Stream extends EventTarget{constructor(tracks=[new Track('video'),new Track('audio')]){super();this.tracks=tracks}getTracks(){return this.tracks}getVideoTracks(){return this.tracks.filter(x=>x.kind==='video')}getAudioTracks(){return this.tracks.filter(x=>x.kind==='audio')}clone(){return new Stream()}}globalThis.MediaStream=Stream;
 const tick=async()=>{for(let i=0;i<16;i++)await Promise.resolve()},base={track:'muxed',mime:'video/mp4; codecs="avc1.42001e, mp4a.40.2"',codecConfigId:'synthetic'};const obj=(n,size=128)=>({...base,kind:n?'media':'init',sequence:n,mediaStartMs:n?(n-1)*2000:0,durationMs:n?2000:0,bytes:new Uint8Array(size)});
 function harness(mode,extra={}){let time=0,options,busy=false,current=true;const publications=[],statuses=[],master=new Stream();const deps={captureEarliest:()=>time,choose:async()=>master,publisher:async(_stream,o)=>{options=o;await o.onObject(obj(0));return {stop:async()=>{if(mode==='legacy')for(let i=1;i<=15;i++)await o.onObject(obj(i))}}},publish:async(...x)=>publications.push(x),capacity:()=>({used:0,count:0,busy}),current:()=>current,ready:()=>true,changed:s=>statuses.push(s),now:()=>({mono:time,wall:1700000000000+time}),setTimer:()=>1,clearTimer:()=>{},remux:async os=>({objects:os,durationMs:os.at(-1).mediaStartMs+os.at(-1).durationMs-os[1].mediaStartMs,sourceStartMs:os[1].mediaStartMs,sourceEndMs:os.at(-1).mediaStartMs+os.at(-1).durationMs}),...extra};const controller=mode==='legacy'?createClipMoments(deps):createClipContextMoments(deps);return {controller,master,publications,statuses,get options(){return options},setTime:t=>time=t,setBusy:v=>busy=v,setCurrent:v=>current=v,async fragments(a,b,size=128){for(let i=a;i<=b;i++){time=i*2000;await options.onObject(obj(i,size));await tick()}}}}
@@ -14,6 +14,34 @@ test('production fallback rejects overrun and cancellation prevents late publica
 test('production baseline labels a short actual remux partial',async()=>{const h=harness('context',{remux:async os=>({objects:os,durationMs:20000,sourceStartMs:0,sourceEndMs:20000})});h.controller.start();await tick();await h.fragments(1,15);assert.equal(h.publications[0][2],20000);assert.equal(h.publications[0][4].coverage,'partial');assert.match(h.publications[0][0],/partial context/);h.controller.stop()});
 test('production budget refusal is reported once and a later affordable window retries',async()=>{const h=harness('context',{remux:async os=>({objects:os.map(o=>({...o,bytes:new Uint8Array(128)})),durationMs:30000,sourceStartMs:os[1].mediaStartMs,sourceEndMs:os[1].mediaStartMs+30000})});h.controller.start();await tick();await h.fragments(1,14,220000);assert(!h.statuses.some(s=>s.includes('size limit')));await h.fragments(15,17,220000);assert.equal(h.statuses.filter(s=>s.includes('size limit')).length,1);assert.equal(h.publications.length,0);await h.fragments(18,32,128);assert.equal(h.publications.length,1,JSON.stringify({statuses:h.statuses,stats:h.controller.stats()}));assert.equal(h.publications[0][2],30000);h.controller.stop()});
 test('production 30-second held publication prevents fallback ring overlap and retains bounded ownership',async()=>{let finish,calls=0,opts;const gate=new Promise(resolve=>finish=resolve);const h=harness('context',{publisher:async(_stream,o)=>{opts=o;calls++;await o.onObject(obj(0));return {stop:async()=>{}}},publish:()=>gate});h.controller.start();await tick();for(let i=1;i<=15;i++){h.setTime(i*2000);await opts.onObject(obj(i,150000));await tick()}assert(h.controller.stats().publishing);assert(h.controller.stats().retainedBytes<=6*1024*1024);opts.onState('error','Capture failed');await tick();assert.equal(calls,1);assert(h.controller.stats().retainedBytes>0);assert(h.controller.stats().retainedBytes<=6*1024*1024);finish();await tick();await tick();assert.equal(calls,2);assert(h.controller.stats().retainedBytes<=6*1024*1024);h.controller.stop()});
+
+test('a flickering scoreboard keeps the approach, finish and reaction for short and late updates',async()=>{
+ for(const delay of [3000,12000,25000]){
+  const h=harness('context',{retainScoreContext:()=>true,pacing:{routine:false,openingHoldMs:0,baselineMs:60000,limit:3,windowMs:900000}});
+  const accepted=[];
+  const watch=createScoreWatch({onChange:change=>accepted.push(h.controller.observeScoreWatch(change))});
+  h.controller.start();
+  try{
+   await tick();
+   const shot=80_000,first=shot+delay;
+   let fragment=0;
+   for(const [offset,homeGoals] of [[-24,0],[-16,0],[-8,0],[0,1],[4,0],[8,1],[12,0],[16,1],[20,1],[24,1]]){
+    const at=first+offset*1000;
+    const next=Math.floor(at/2000);
+    await h.fragments(fragment+1,next);fragment=next;
+    h.setTime(at);
+    watch.observe(at,[{home:'HAL',away:'MAR',homeGoals,awayGoals:0}]);
+   }
+   await h.fragments(fragment+1,fragment+9);
+   assert.deepEqual(accepted,[true]);
+   assert.equal(h.publications.length,1);
+   const context=h.publications[0][4];
+   assert.equal(context.hint,'score watch');
+   assert.ok(context.sourceStartMs<=shot-4000&&context.sourceEndMs>=shot+3000,
+    JSON.stringify({delay,from:context.sourceStartMs,until:context.sourceEndMs}));
+  }finally{h.controller.stop()}
+ }
+});
 
 test('the football score watch publishes a late goal with the ball-in interval even without the Editor', async () => {
   let watch = true;
@@ -270,7 +298,7 @@ test('one failed goal export retries only the earlier pinned play and spends one
 test('one bad window after success keeps the same recording and the next play',async()=>{
   let corrupt=false,tries=0;
   const h=harness('context',{pacing:footballPacing,remux:async parts=>{
-    tries++;if(corrupt)throw Error('unsupported fragment');return cutOf(parts);
+    tries++;if(corrupt)throw Error('private encoder detail');return cutOf(parts);
   }});
   h.controller.start();
   try{
@@ -279,6 +307,8 @@ test('one bad window after success keeps the same recording and the next play',a
     await cut(40000);assert.equal(h.publications.length,1);
     corrupt=true;await h.fragments(31,53);await cut(86000);
     assert.equal(tries,4,'one successful window, then at most three checks for a bad one');assert.equal(h.options,original);
+    assert.ok(h.statuses.some(s=>s.includes('could not be checked')));
+    assert.doesNotMatch(h.statuses.join(' '),/private encoder detail/);
     assert.equal(original.signal.aborted,false);
     assert.equal(h.controller.stats().publicationReservations,1);
     corrupt=false;await h.fragments(54,76);await cut(132000);

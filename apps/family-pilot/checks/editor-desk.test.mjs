@@ -11,7 +11,7 @@ import {EDITOR_GLOSSARIES,EDITOR_PROFILES,glossaryMatches,glossaryQuote,isGlossa
 import {containsNumericalScore} from '../numerical-score-policy.mjs';
 const {build}=createRequire(process.cwd()+'/package.json')('esbuild');
 const client=await build({stdin:{contents:"export * from './src/transcript-room.ts';export * from './src/authority.ts';export * from './src/commentary-contract.ts';export * from './src/commentary-room.ts';export * from './src/commentary-controller.ts';export * from './src/commentary-gather.ts';export * from './src/editor-ad-policy.ts';export * from './src/editor-uncertain-score.ts';export * from './src/editor-context.ts';export * from './src/story-so-far.ts'",resolveDir:process.cwd()},bundle:true,platform:'node',format:'esm',write:false});
-const {unsupportedJointScorer,protectUncertainScore,createTranscriptRoom,createSourceIdentity,createCommentaryRoom,createCommentaryController,isUrgentCommentary,hostEditorGather,isSharerEditorAdvertising,editorStory,editorBrief,composeEditorContext,storySoFar,validateCommentaryEntry}=await import('data:text/javascript;base64,'+Buffer.from(client.outputFiles[0].contents).toString('base64'));
+const {unsupportedJointScorer,unsupportedEqualiser,protectUncertainScore,createTranscriptRoom,createSourceIdentity,createCommentaryRoom,createCommentaryController,isUrgentCommentary,hostEditorGather,isSharerEditorAdvertising,editorStory,editorBrief,composeEditorContext,storySoFar,validateCommentaryEntry}=await import('data:text/javascript;base64,'+Buffer.from(client.outputFiles[0].contents).toString('base64'));
 const server=await build({entryPoints:['infra/commentary-handler.mjs'],bundle:true,platform:'node',format:'esm',write:false});
 const {makeCommentaryHandler}=await import('data:text/javascript;base64,'+Buffer.from(server.outputFiles[0].contents).toString('base64'));
 
@@ -249,6 +249,101 @@ async function desk(responder,profile='football',extra={}){
 }
 const fresh=body=>body.transcripts[body.freshRefs.at(-1)-1];
 const result=(body,fields)=>{const t=fresh(body);return {kind:'update',headline:'A pass forward',significance:1,text:t.text,model:'deepseek-flash',evidence:[{id:t.id,revision:t.revision,quote:t.text}],...fields}};
+
+const savedAttempt='A chance for the equaliser. A brilliant save by the goalkeeper, over the bar for a corner.';
+const falseLevel={kind:'key-moment',significance:3,headline:'Visitors draw level',
+ text:'A goal brings the game level. The equaliser follows a shot pushed away by the keeper.'};
+const savedChance={kind:'key-moment',significance:3,headline:'Keeper tips the ball over',
+ text:'The keeper turns the attempt over the bar. The visitors have a corner.'};
+
+test('a reference to an equaliser, old call or disputed goal cannot confirm a new one',()=>{
+ const check=(text,quote=text,revision=1,post=falseLevel)=>unsupportedEqualiser(
+  {...post,evidence:[{id:'a',revision,quote}]},[{id:'a',revision:1,text}]);
+ for(const text of [savedAttempt,'They need an equaliser.','The equaliser is ruled out.',
+  'The equaliser? No goal.','Looking for an equalizer!','A save to keep out the equaliser.',
+  'Ward equalised last season.','The replay shows how they equalised.','The visitors are level on points.',
+  'They would be back on terms.','He should have equalised.','It is all square. The flag is up.',
+  'An equaliser.','An opportunity to draw level.','The keeper saved the equaliser.','Ward equalises! VAR is checking.']){
+  assert.equal(check(text),true,text);
+ }
+ assert.equal(check('If Ward equalises here, they qualify.','Ward equalises'),true);
+ assert.equal(check('Ward equalises!','Ward equalises!',2),true);
+ assert.equal(check('The keeper saves it.','Ward equalises!'),true);
+ for(const text of ['Ward equalises!','Ward scores an equalizer!','The visitors are level.',
+  'The keeper saves but Ward draws level on the rebound.','It is one-all!','They are back on terms.']){
+  assert.equal(check(text),false,text);
+ }
+ for(const headline of ['An equaliser denied','A chance to draw level','A save prevents the equaliser','No equaliser for the visitors']){
+  assert.equal(check(savedAttempt,savedAttempt,1,{...savedChance,headline}),false,headline);
+ }
+ const previous={id:'a',revision:1,text:'The visitors draw level!'};
+ const now={id:'b',revision:1,text:savedAttempt};
+ const evidence=[previous,now].map(({id,revision,text})=>({id,revision,quote:text}));
+ assert.equal(unsupportedEqualiser({...falseLevel,evidence},[previous,now],new Set(['b'])),true);
+});
+
+test('a save opens a chance post after revision without claiming an equaliser',async()=>{
+ const d=await desk((body,n)=>result(body,n===1?falseLevel:savedChance),'football',{momentsOnly:()=>true,liveText:true,ownWords:true});
+ try{
+  await d.say([savedAttempt,1000,6500]);
+  await d.until(()=>d.f.host.list().length===1);
+  assert.equal(d.f.host.list()[0].text,savedChance.text);
+  assert.equal(d.f.host.list()[0].evidence[0].quote,savedAttempt);
+  assert.equal(d.bodies.length,2);
+  assert.match(d.bodies[1].context.revise.join(' '),/equaliser/iu);
+ }finally{d.close()}
+});
+
+test('a new scoring call immediately after a flag needs a ruling before the desk can say the teams are level',async()=>{
+ for(const [delay,ruling,send] of [[900,'',false],[900,'If the goal stands, ',false],[900,'The goal stands. ',true],[80900,'',true]]){
+  const d=await desk(body=>result(body,{...falseLevel,text:'The visitors are level after a rebound. The keeper turned away their first try.'}),
+   'football',{momentsOnly:()=>true,liveText:true,ownWords:true});
+  try{
+   await d.say(['They think they have an equaliser! The flag is up. It will not count. Offside.',0,8100]);
+   await d.until(()=>d.bodies.length&&d.statuses.at(-1)?.includes('Waiting'));
+   assert.equal(d.f.host.list().length,0);
+   const mark=d.statuses.length;
+   await d.say([ruling+'The keeper saves but Ward has scored from the rebound. The visitors are level!',8100+delay,16200+delay]);
+   await d.until(()=>d.f.host.list().length||d.statuses.slice(mark).some(s=>s.includes('not written up')&&s.includes('Waiting')));
+   assert.equal(d.f.host.list().length,Number(send),delay+' '+ruling);
+  }finally{d.close()}
+ }
+});
+
+test('a batch with a flag needs a later cited decision and cannot ignore a newer flag',async()=>{
+ const flag='The flag is up. Offside.',outcome='The keeper saves but Ward scores from the rebound. The visitors are level!';
+ const ruling='The goal stands. '+outcome,short='The goal stands. The visitors are level!';
+ for(const [call,quote,again,send] of [[ruling,ruling,false,true],[short,short,false,true],[outcome,outcome,false,false],
+   [ruling,outcome,false,false],[ruling,ruling,true,false],['If the goal stands. '+outcome,'If the goal stands. '+outcome,false,false]]){
+  const d=await desk(body=>{
+   const t=body.transcripts.find(t=>t.text===call);
+   return result(body,{...falseLevel,text:call===short?'The decision goes to the visitors. Their goal brings them back on terms.':
+    'The visitors are level after a rebound. The keeper turned away their first try.',
+    evidence:[{id:t.id,revision:t.revision,quote}]});
+  },'football',{momentsOnly:()=>true,liveText:true,ownWords:true});
+  try{
+   await d.say([flag,0,8100],[call,9000,17100],...(again?[[flag,18000,24000]]:[]));
+   await d.until(()=>d.f.host.list().length||d.statuses.some(s=>s.includes('not written up')));
+   assert.equal(d.bodies[0].freshRefs.length,again?3:2);
+   assert.equal(d.f.host.list().length,Number(send),call+' cited '+quote+' later flag '+again);
+   if(send)assert.equal(d.f.host.list()[0].evidence[0].quote,quote);
+  }finally{d.close()}
+ }
+});
+
+test('a second unsupported equaliser is withheld even at top priority, then a real rebound can level it',async()=>{
+ const d=await desk((body,n)=>result(body,n<3?{...savedChance,headline:'An equaliser for the visitors'}:
+  {...falseLevel,text:'The rebound puts the visitors back on terms. The keeper had saved the first attempt.'}),'football',{momentsOnly:()=>true,liveText:true,ownWords:true});
+ try{
+  await d.say([savedAttempt,1000,6500]);
+  await d.until(()=>d.f.host.list().length||d.statuses.some(s=>s.includes('not written up')));
+  assert.equal(d.f.host.list().length,0);
+  assert.equal(d.bodies.length,2);
+  await d.say(['The keeper saves but Ward has scored from the rebound. The visitors are level!',97000,102000]);
+  await d.until(()=>d.f.host.list().length===1);
+  assert.equal(d.f.host.list()[0].headline,falseLevel.headline);
+ }finally{d.close()}
+});
 
 test('the desk sends the Editor purpose with a longer window, the running order and profile, and publishes the post',async()=>{
  const d=await desk(body=>result(body,{kind:'key-moment',headline:'Penalty given',significance:3}));

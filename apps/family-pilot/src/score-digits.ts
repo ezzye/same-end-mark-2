@@ -66,10 +66,13 @@ export function corroborateDigits(image:Panel,home:number,away:number):boolean{
    ![home,away].every(n=>Number.isInteger(n)&&n>=0&&n<=9))return false;
  const field=(x:number,right:number)=>shape(image,Math.round(x*w),Math.round(right*w),Math.round(.15*h),Math.round(.85*h));
  const a=field(.335,.485),b=field(.515,.665);
- if(!a||!b)return false;
+ // Some boards position the two score cells a little to one side.
+ // Keep the halves disjoint and require empty margins on both digits.
+ const left=a??field(.32,.5),right=b??field(.5,.68);
+ if(!left||!right)return false;
  try{
   const bank=digitShapes();
-  return !!bank&&matches(a,home,bank)&&matches(b,away,bank);
+  return !!bank&&matches(left,home,bank)&&matches(right,away,bank);
  }catch{
   // An unavailable canvas or blocked pixel read must not stop ordinary OCR.
   return false;

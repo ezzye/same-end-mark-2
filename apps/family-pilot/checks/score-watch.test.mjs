@@ -8,7 +8,7 @@ const {outputFiles} = await build({
   stdin: {contents: `export * from './src/score-watch'; export * from './src/score-strip'; export * from './src/streaming-config';`, resolveDir: process.cwd()},
   bundle: true, format: 'esm', platform: 'node', write: false, loader: {'.json': 'json'},
 });
-const {createScoreWatch, scoreWatchCall, sameFixture, parseScoreStrip, parseSpacedScoreStrip, readStreamingConfig} = await import('data:text/javascript;base64,' + Buffer.from(outputFiles[0].contents).toString('base64'));
+const {createScoreWatch, scoreWatchCall, scoreWatchProgress, sameFixture, parseScoreStrip, parseSpacedScoreStrip, readStreamingConfig} = await import('data:text/javascript;base64,' + Buffer.from(outputFiles[0].contents).toString('base64'));
 
 const board = (homeGoals, awayGoals, home = 'HAL', away = 'MAR') => ({home, away, homeGoals, awayGoals});
 /** Feeds one sample every `step` seconds. A string is shorthand: '1-0', '' for no ribbon, '?' for a ribbon misread. */
@@ -46,6 +46,42 @@ test('one or two readings of a new score are not enough', () => {
   const {w} = watch(['0-0', '0-0', '0-0', '1-0']);
   assert.equal(w.pending(), true, 'a new score read once asks for the next samples soon');
   assert.equal(watch(['0-0', '0-0', '0-0', '0-0']).w.pending(), false);
+});
+
+test('a stray old score between three new votes still gives the recorder a real interval',()=>{
+ for(const [samples,lastOldMs,firstNewMs] of [
+  [['1-0','0-0','1-0','1-0'],25_000,30_000],
+  [['1-0','1-0','0-0','1-0'],30_000,35_000],
+  [['1-0','0-0','1-0','0-0','1-0'],35_000,40_000],
+ ]){
+  const {changes}=watch(['0-0','0-0','0-0',...samples,'1-0','1-0','1-0']);
+  assert.deepEqual(scores(changes),['0-0>1-0']);
+  assert.equal(changes[0].lastOldMs,lastOldMs);
+  assert.equal(changes[0].firstNewMs,firstNewMs);
+  const call=scoreWatchCall(changes[0]);
+  assert.ok(call&&call.startMs<=16_000&&call.endMs>=16_000,'retain the finish before the first change');
+ }
+});
+
+test('a brief return to the baseline asks for a quick follow-up without holding the reader open',()=>{
+ const {w}=watch(['0-0','0-0','0-0','1-0','0-0']);
+ assert.equal(w.pending(),true);
+ w.observe(28_000,[board(0,0)]);
+ assert.equal(w.pending(),false);
+ const expired=watch(['0-0','0-0','0-0','1-0','0-0'],15).w;
+ assert.equal(expired.pending(),false);
+ assert.equal(watch(['0-0','0-0','0-0','3-0','0-0']).w.pending(),false);
+ assert.equal(watch(['0-0','0-0','0-0','1-0','1-0','1-0']).w.pending(),false);
+});
+
+test('one early misread cannot disguise a later replay seek as a goal',()=>{
+ const changes=[],w=createScoreWatch({onChange:c=>changes.push(c)});
+ for(const [i,clock] of ['23:00','23:05','23:10','23:15','23:20','23:25','62:30','62:35','62:40'].entries()){
+  const score=board(i===3||i>=6?1:0,0);
+  w.observe(i*5_000,[score],{clock,score,layout:'top/clock-right'});
+ }
+ assert.deepEqual(changes,[]);
+ assert.deepEqual(w.state().score,{homeGoals:1,awayGoals:0});
 });
 
 test('a jump of two, a lower score and a different fixture are never a goal', () => {
@@ -148,6 +184,23 @@ test('host feedback needs a recently confirmed board and clears on a capture res
   assert.equal(w.tracking(55_000), true);
   w.reset();
   assert.equal(w.tracking(55_000), false);
+});
+
+test('the host can distinguish the vote from a request to check a video without a success claim',()=>{
+ assert.equal(scoreWatchProgress(0,0),'');
+ assert.equal(scoreWatchProgress(1,0),'The scoreboard suggested a possible goal. No new clip was queued from those readings.');
+ assert.equal(scoreWatchProgress(1,1),'The scoreboard suggested a possible goal. The recorder accepted it for checking.');
+ assert.equal(scoreWatchProgress(3,2),'The scoreboard suggested 3 possible goals. The recorder accepted 2 for checking.');
+});
+
+test('only a recent flicker moves the cut, and a located shot still takes priority',()=>{
+ const stable={lastOldMs:135_000,firstNewMs:140_000,settledMs:145_000};
+ const mixed={...stable,firstVoteMs:124_000};
+ assert.equal(scoreWatchCall(mixed).callMs,114_000);
+ assert.equal(scoreWatchCall({...mixed,playMs:129_000}).callMs,129_000);
+ for(const firstVoteMs of [-1,0,100_000,135_000,Infinity,NaN]){
+  assert.deepEqual(scoreWatchCall({...stable,firstVoteMs}),scoreWatchCall(stable));
+ }
 });
 
 test('skipping several minutes of a recording settles the new score without clipping a substitution',()=>{

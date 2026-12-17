@@ -179,12 +179,12 @@ test('the goal selector keeps a real encoded play through a bad edge or damaged 
    const liveParts=source.slice(0,23).map(({bytes,...p})=>({...p,codecConfigId:'stream',
      infoHash:String(p.sequence),sha256:'fixture',lengthBytes:bytes.length}));
    let time=0,writer,exporting=false;
-   const posts=[],attempts=[];
+   const posts=[],attempts=[],notices=[];
    const unit=createClipContextMoments({
     choose:async()=>new Stream(),captureEarliest:()=>0,now:()=>({mono:time,wall:1700000000000+time}),
     publisher:async(_,options)=>{writer=options;await writer.onObject(source[0]);return {stop:async()=>{}}},
     current:()=>true,ready:()=>true,capacity:()=>({busy:false,used:0,count:0}),
-    changed:()=>{},setTimer:()=>1,clearTimer:()=>{},
+    changed:message=>notices.push(message),setTimer:()=>1,clearTimer:()=>{},
     pacing:{routine:false,openingHoldMs:0,baselineMs:60000,limit:3,windowMs:900000,keepRoomForGoals:true},
     liveGoalSource:()=>!live?undefined:{
       parts:liveParts,codecConfigId:'stream',current:()=>true,originEarliestMonoMs:110,originLatestMonoMs:200,
@@ -210,6 +210,10 @@ test('the goal selector keeps a real encoded play through a bad edge or damaged 
     assert.ok(!exporting&&attempts.length>=2&&attempts.length<=3,'attempts for fragment '+part);
     assert.equal(posts.length,expected==='reject'?0:1);
     assert.equal(unit.stats().publicationReservations,posts.length);
+    if(expected==='reject'){
+     assert.match(notices.join(' '),/gap or overlap in the picture/iu);
+     assert.equal(notices.join(' ').includes('same problem in the live copy'),live==='broken');
+    }
     if(live)assert.ok(attempts.some(a=>a.every(d=>d.codecConfigId==='stream')),'must verify the entire second copy');
     assert.ok(attempts.every(a=>a.every(d=>d.codecConfigId===a[0].codecConfigId)),'never join separate encodings');
     if(!posts.length)continue;

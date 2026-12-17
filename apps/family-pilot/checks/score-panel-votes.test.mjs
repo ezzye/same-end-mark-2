@@ -39,9 +39,9 @@ const glyphs=[
 function panel(width,height,...digits){
  const data=new Uint8ClampedArray(width*height*4).fill(255);
  const unit=6;
- digits.forEach((digit,i)=>{
+ digits.slice(0,2).forEach((digit,i)=>{
   if(digit==null)return;
-  const left=digits.length===1?17:[149,221][i],top=(height-7*unit)/2;
+  const left=digits.length===1?17:[149,221][i]+(digits[2]??0),top=(height-7*unit)/2;
   glyphs[digit].split(' ').forEach((row,y)=>[...row].forEach((on,x)=>{
    if(on==='0')return;
    for(let u=0;u<unit;u++)for(let v=0;v<unit;v++){
@@ -78,10 +78,11 @@ test('two independent shapes back exactly one clip vote with no change to the pu
   assert.equal(result.reading?.score,undefined);
   return result.ribbons;
  }
- for(const opts of [{},{colour:'AL10MAR'},{repeat:true}]){
+ for(const opts of [{},{colour:'AL10MAR'},{repeat:true},{digits:[1,0,-16]},{digits:[1,0,16]}]){
   assert.deepEqual(await inspect(opts),[{home:'HAL',homeGoals:1,awayGoals:0,away:'MAR'}]);
  }
  for(const opts of [{digits:[2,0]},{digits:[1,8]},{digits:[1,null]},{digits:[null,null]},
+   {digits:[1,8,-16]},{digits:[1,0,-22]},{digits:[1,0,22]},
    {confidence:79},{colour:'HAL 2 0 MAR'},{colour:'XYZ10MAR'},{colour:'HAL 1 0 M X'},
    {whole:'HAL 1 0 MAR REPLAY'},{whole:'HAL 1 0 MAR\n2'},{allow:false},{split:true},{top:'REPLAY'},{top:'INSTANT REPLAY'}]){
   assert.equal(await inspect(opts),undefined,JSON.stringify(opts));

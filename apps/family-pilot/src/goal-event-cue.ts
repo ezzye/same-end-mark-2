@@ -7,6 +7,10 @@ export function withoutDepartingScorerRecap(text: string): string {
   });
 }
 
+/** A ruling can make a report timely, but should not create a second video cue. */
+export const isAffirmativeGoalRuling=(line:string)=>
+  /^(?:the )?(?:goal|equali[sz]er) (?:stands|counts|is confirmed)[.!]*$/iu.test(line.trim());
+
 /** A conservative speech hint, not confirmation that a goal or score is real. */
 export function isGoalEventCue(text: string): boolean {
   const s = withoutDepartingScorerRecap(text).toLowerCase().replace(/[’]/g, "'");
@@ -32,6 +36,11 @@ export function isGoalEventCue(text: string): boolean {
   // bare mention of a goal or a past-tense score alone is insufficient.
   const natural = s.match(/(?:^|[.!?]\s*)goal\s*[,.:;…—–-]+\s*(?:they|he|she|[a-z]+|the (?:[a-z]+ ){0,3}(?:team|side|club))\s+scored\b(?!\s+(?:a\s+(?:great\s+)?deal|points?\s+on)\b)[^.!?]*/);
   if (natural && !conditional.test(natural[0])) return true;
+
+  // A parried shot and a finish can be described in the same call.
+  // A claim about a rebound is a cue for footage, never a confirmed score.
+  if (!conditional.test(s) && !/\b(?:replay|offside|flag|var|often|usually|every|another match|elsewhere|imagine|whenever)\b|\?/.test(s) &&
+      /(?:^|\bbut |\band )[\p{L}'-]+ scores (?:from|on) the rebound[.!]*$/u.test(s.trim())) return true;
 
   return (s.match(/[^.!?]+[.!?]?/g) || []).some(clause => !conditional.test(clause) && (
     /\bgoal\s+for\s+[a-z]/.test(clause) ||

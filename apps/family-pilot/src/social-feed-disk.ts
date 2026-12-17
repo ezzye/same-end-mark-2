@@ -186,6 +186,7 @@ export function savedMember(entry: FeedEntry, until: number, now = Date.now()): 
 }
 const DB = "same-end-social-feed-v1",
   MAX_POSTS = 64,
+  MAX_DEVICE_POSTS = 256,
   MAX_PIECES = 1024,
   PIECE = 16384,
   TTL = 5 * 60 * 1000;
@@ -454,7 +455,27 @@ export async function openSocialFeedDisk(room: string, key: string) {
       }
       if (old && JSON.stringify(old.parent) !== JSON.stringify(record.parent))
         throw Error("Saved post identity conflict");
-      if (!old && (count >= MAX_POSTS || rows.length - removed >= 256))
+      // The device limit includes rooms that may never be opened again.
+      // Reclaim only as much expired context as this insertion needs. Leave
+      // live rooms, unrelated stores and unknown record versions untouched.
+      if (!old && count < MAX_POSTS && rows.length - removed >= MAX_DEVICE_POSTS) {
+        const now = Date.now();
+        for (const row of rows) {
+          if (row.ns === ns || row.record?.version !== "same-end-local-post/1") continue;
+          const card = row.record.parent;
+          if (!Number.isSafeInteger(card?.expiresAtMs) || card.expiresAtMs > now ||
+              card.clipId !== row.id || typeof card.roomId !== "string" || typeof card.sourceKey !== "string" ||
+              row.ns !== nsFor(card.roomId, card.sourceKey)) continue;
+          // Check the signed identity and expiry at the last instant of its
+          // lifetime. A mismatched or damaged foreign row is not ours to drop.
+          try { validateClipCard(card, card.roomId, card.sourceKey, card.expiresAtMs - 1); }
+          catch { continue; }
+          store.delete([row.ns, row.id]);
+          removed++;
+          if (rows.length - removed < MAX_DEVICE_POSTS) break;
+        }
+      }
+      if (!old && (count >= MAX_POSTS || rows.length - removed >= MAX_DEVICE_POSTS))
         throw Error("Saved post limit reached");
       let merged = record;
       if (old) {

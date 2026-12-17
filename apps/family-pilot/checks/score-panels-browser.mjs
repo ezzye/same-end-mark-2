@@ -32,17 +32,21 @@ try{
    pen.font='800 '+size+'px Arial';pen.fillStyle='#171520';
    pen.textAlign='center';pen.textBaseline='middle';pen.fillText(String(value),x,y,width);
   };
-  let correct=0,wrong=0;
+  const digits=[];
   canvas.width=400;canvas.height=80;
-  for(let a=0;a<10;a++)for(let b=0;b<10;b++){
-   pen.fillStyle='#f5f5f9';pen.fillRect(0,0,400,80);
-   text(a,164,40,48,43);text(b,236,40,48,43);
-   const pixels=pen.getImageData(0,0,400,80);
-   if(api.corroborateDigits(pixels,a,b))correct++;
-   for(let n=0;n<10;n++){
-    if(a!==n&&api.corroborateDigits(pixels,n,b))wrong++;
-    if(b!==n&&api.corroborateDigits(pixels,a,n))wrong++;
+  for(const offset of [0,-19,19]){
+   let correct=0,wrong=0;
+   for(let a=0;a<10;a++)for(let b=0;b<10;b++){
+    pen.fillStyle='#f5f5f9';pen.fillRect(0,0,400,80);
+    text(a,164+offset,40,48,43);text(b,236+offset,40,48,43);
+    const pixels=pen.getImageData(0,0,400,80);
+    if(api.corroborateDigits(pixels,a,b))correct++;
+    for(let n=0;n<10;n++){
+     if(a!==n&&api.corroborateDigits(pixels,n,b))wrong++;
+     if(b!==n&&api.corroborateDigits(pixels,a,n))wrong++;
+    }
    }
+   digits.push({offset,correct,wrong});
   }
   const mod=await import(runtime.engine),url=s=>new URL(s,location.origin).href;
   const reader=await mod.createScreenReadingEngine({worker:url(runtime.worker),core:url(runtime.core),lang:url(runtime.lang)});
@@ -75,11 +79,13 @@ try{
     runs.push({w,h,changes,wrongVotes});
    }
   }finally{await reader.close()}
-  return {correct,wrong,runs};
+  return {...digits[0],digits,runs};
  },OCR_RUNTIME);
  console.log(JSON.stringify(results));
- assert.equal(results.wrong,0,'a wrong digit must never corroborate the reading');
- assert.ok(results.correct>=50,'at least half of the distinct pairs were corroborated');
+ for(const trial of results.digits){
+  assert.equal(trial.wrong,0,'a wrong digit must never corroborate the reading');
+  assert.ok(trial.correct>=50,'at least half of the distinct pairs were corroborated at offset '+trial.offset);
+ }
  for(const run of results.runs){
   assert.deepEqual(run.wrongVotes,[]);
   for(const [home,away,ms] of run.changes){

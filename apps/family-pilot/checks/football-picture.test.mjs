@@ -9,6 +9,16 @@ const change={lastOldMs:130_000,firstNewMs:150_000,settledMs:159_000};
 const series=(clock,start,values)=>values.forEach((v,i)=>clock.note((start+i)*1000,v/100));
 const wide=[59,55,52,60,54],close=[12,9];
 
+test('a return to the old score cannot move the camera cue past a delayed finish',()=>{
+ const clock=createFootballPictureClock();
+ series(clock,77,[...wide,...close,...Array(38).fill(25)]);
+ const noisy={firstVoteMs:105_000,lastOldMs:117_000,firstNewMs:121_000,settledMs:121_000};
+ const anchor=clock.locate(noisy);
+ assert.ok(anchor>=78_000&&anchor<=95_000,'keep the pass before the shot at 80 seconds');
+ assert.equal(clock.locate(noisy,88_000),undefined,'do not reuse a prior scoring play');
+ assert.equal(clock.locate({...noisy,firstVoteMs:60_000}),clock.locate({...noisy,firstVoteMs:undefined}));
+});
+
 test('a late vote can recover the attack even with a second close-up just after the new score',()=>{
   const clock=createFootballPictureClock();
   series(clock,99,[...wide,...close,...Array(40).fill(28),...wide,...close]);
