@@ -7,6 +7,10 @@ export function withoutDepartingScorerRecap(text: string): string {
   });
 }
 
+/** A ruling can make a report timely, but should not create a second video cue. */
+export const isAffirmativeGoalRuling=(line:string)=>
+  /^(?:the )?(?:goal|equali[sz]er) (?:stands|counts|is confirmed)[.!]*$/iu.test(line.trim());
+
 /** A conservative speech hint, not confirmation that a goal or score is real. */
 export function isGoalEventCue(text: string): boolean {
   const s = withoutDepartingScorerRecap(text).toLowerCase().replace(/[’]/g, "'");

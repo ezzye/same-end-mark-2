@@ -72,3 +72,13 @@ The follower used a shortcut to reach a signed post, played the saved video and 
 * Usability. An independent critic checked the phone and laptop layouts, shortcuts, replay and return controls. The 390-pixel view can put Chat over part of a secondary details link. The central video, seek and return controls remained available. The host's possible-goal and recorder counts were reviewed in source. Touch, assistive technology and a physical phone were not tested here.
 
 These are bounded local checks on one fixture. The result of a fresh two-computer trial with a continuous match is a separate qualification.
+
+## Re-check with two calls in one request
+
+Review of the first candidate found that a flag and its reversal could reach the writer together. The live desk refused the entire request before checking for a later decision. A short ruling without a separate shot description could also disappear when the room showed only key moments.
+
+At 04:14:16–04:14:46 UTC, two local Chrome browsers compared the first candidate with revised bundle `71eaa010540b0adabe64af12aba9ec3b8ccabf0d241f1cf7552c60c0e1b2fea8`. The first signed entry lasted 8.1 seconds. The second began at 9 seconds. Both references were fresh in a single request. The earlier bundle omitted the result in both the short and extended versions of the decision. The revised bundle showed one confirmed equaliser to both readers in each case. Neither an unresolved flag nor a citation that left out the ruling was accepted. The five separate-request scenarios also passed again.
+
+The controller test now checks the same timing, a conditional ruling and a further offside call. A ruling must follow the earlier flag. A simultaneous or newer dispute in the live batch still blocks the result. This makes the report eligible without creating a second automatic recording from the decision alone.
+
+The independent Editor re-read the displayed results and sampled the follower screens. No false publication was seen in these cases. A true ruling omitted by the writer from the cited evidence can still be withheld. This review concerns the text. The watch and listen observations above apply to the earlier candidate.

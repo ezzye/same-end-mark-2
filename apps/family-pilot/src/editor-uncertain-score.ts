@@ -1,4 +1,4 @@
-import {isGoalEventCue} from './goal-event-cue';
+import {isAffirmativeGoalRuling,isGoalEventCue} from './goal-event-cue';
 import {levelResult} from '../clip-caption-evidence.mjs';
 import {isCorrectionCue,MAX_COMMENTARY_WINDOW_MS} from './commentary-window';
 import type {EditorPost,EditorProfile} from './commentary-contract';
@@ -44,17 +44,18 @@ function announcesLevel(line:string) {
 export function unsupportedEqualiser(post:Pick<EditorPost,'headline'|'text'|'evidence'>,snapshot:readonly TranscriptEntry[],freshIds?:ReadonlySet<string>){
  if(![post.headline,...clauses(post.text)].some(s=>(levelResult.test(s)||levelNoun.test(s))&&!notLevel.test(s)&&!levelDisputed(s)))return false;
  // A live call must concern the current play. A round-up can cite earlier passages.
- if(freshIds&&snapshot.some(t=>freshIds.has(t.id)&&levelDisputed(t.text)))return true;
  return !post.evidence.some(e=>{
   if(freshIds&&!freshIds.has(e.id))return false;
   const entry=snapshot.find(t=>t.id===e.id&&t.revision===e.revision);
   if(!entry||!e.quote||!entry.text.includes(e.quote)||levelDisputed(entry.text))return false;
   const signed=clauses(entry.text);
-  // Earlier words in this play can carry an unresolved flag, even when
-  // only the later scoring call was selected for the new post.
+  // Compare the decision to the cited call, not the writer's batch boundary.
+  // A later or simultaneous flag still prevents publishing a live result.
+  if(freshIds&&snapshot.some(t=>freshIds.has(t.id)&&levelDisputed(t.text)&&
+    !(t.startMs<entry.startMs&&t.endMs<=entry.startMs)))return false;
   const recentFlag=snapshot.some(t=>t!==entry&&t.startMs<entry.startMs&&
     entry.startMs-t.endMs<=MAX_COMMENTARY_WINDOW_MS&&levelDisputed(t.text));
-  if(recentFlag&&!signed.some(s=>/^(?:the )?(?:goal|equali[sz]er) (?:stands|counts|is confirmed)[.!]*$/iu.test(s)&&e.quote.includes(s)))return false;
+  if(recentFlag&&!signed.some(s=>isAffirmativeGoalRuling(s)&&e.quote.includes(s)))return false;
   return clauses(e.quote).some(q=>announcesLevel(q)&&signed.some(s=>s.includes(q)&&announcesLevel(s)));
  });
 }

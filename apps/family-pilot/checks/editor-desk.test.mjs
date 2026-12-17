@@ -310,6 +310,27 @@ test('a new scoring call immediately after a flag needs a ruling before the desk
  }
 });
 
+test('a batch with a flag needs a later cited decision and cannot ignore a newer flag',async()=>{
+ const flag='The flag is up. Offside.',outcome='The keeper saves but Ward scores from the rebound. The visitors are level!';
+ const ruling='The goal stands. '+outcome,short='The goal stands. The visitors are level!';
+ for(const [call,quote,again,send] of [[ruling,ruling,false,true],[short,short,false,true],[outcome,outcome,false,false],
+   [ruling,outcome,false,false],[ruling,ruling,true,false],['If the goal stands. '+outcome,'If the goal stands. '+outcome,false,false]]){
+  const d=await desk(body=>{
+   const t=body.transcripts.find(t=>t.text===call);
+   return result(body,{...falseLevel,text:call===short?'The decision goes to the visitors. Their goal brings them back on terms.':
+    'The visitors are level after a rebound. The keeper turned away their first try.',
+    evidence:[{id:t.id,revision:t.revision,quote}]});
+  },'football',{momentsOnly:()=>true,liveText:true,ownWords:true});
+  try{
+   await d.say([flag,0,8100],[call,9000,17100],...(again?[[flag,18000,24000]]:[]));
+   await d.until(()=>d.f.host.list().length||d.statuses.some(s=>s.includes('not written up')));
+   assert.equal(d.bodies[0].freshRefs.length,again?3:2);
+   assert.equal(d.f.host.list().length,Number(send),call+' cited '+quote+' later flag '+again);
+   if(send)assert.equal(d.f.host.list()[0].evidence[0].quote,quote);
+  }finally{d.close()}
+ }
+});
+
 test('a second unsupported equaliser is withheld even at top priority, then a real rebound can level it',async()=>{
  const d=await desk((body,n)=>result(body,n<3?{...savedChance,headline:'An equaliser for the visitors'}:
   {...falseLevel,text:'The rebound puts the visitors back on terms. The keeper had saved the first attempt.'}),'football',{momentsOnly:()=>true,liveText:true,ownWords:true});

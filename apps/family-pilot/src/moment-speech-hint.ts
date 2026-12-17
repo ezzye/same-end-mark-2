@@ -1,7 +1,7 @@
 import {footballChanceCommentary} from '../football-chance-commentary.mjs';
 import {isFootballChanceOutcome} from '../football-chance-outcome.mjs';
 import {footballWhistle} from './break-cue';
-import {isGoalEventCue} from './goal-event-cue';
+import {isAffirmativeGoalRuling,isGoalEventCue} from './goal-event-cue';
 import {isScoreReportCue} from './score-report-cue';
 
 /** Audio hints suggest a moment; they do not establish that an event happened. */
@@ -41,7 +41,7 @@ export function isFootballMomentCue(text:string):boolean{
  // Keep a question mark with the call it qualifies, even before another attack.
  return isFootballChanceCue(text)||isFootballDecisionCue(text)||(text.match(/[^.!?;]+\??/gu)??[]).some(clause=>
   !/\b(?:if|maybe|might|could|no|not|never|replay|earlier|last (?:week|season|match|game))\b|\?/iu.test(clause)&&
-  (isGoalEventCue(clause)||/^\s*goal\s*$/iu.test(clause)||/\b(?:scores (?:for|to (?:put|give|make))|scores!|fires? (?:it )?into the net)\b/iu.test(clause)));
+  (isAffirmativeGoalRuling(clause)||isGoalEventCue(clause)||/^\s*goal\s*$/iu.test(clause)||/\b(?:scores (?:for|to (?:put|give|make))|scores!|fires? (?:it )?into the net)\b/iu.test(clause)));
 }
 /** A run can announce a chance before the same play's result is spoken. */
 export function isFootballChanceSetupOnly(text:string):boolean {

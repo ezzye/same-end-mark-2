@@ -80,6 +80,10 @@ test('football cues: goals, clear chances, a penalty given, a sending-off and th
  assert.ok(m.isFootballDecisionCue('The final whistle goes.'));assert.ok(!m.isFootballDecisionCue('Goal for Spain!'),'a goal is not a decision cue');
  assert.equal(m.isFootballMomentCue('Ward scores from the rebound?'),false);
  assert.equal(m.isFootballMomentCue('Is it in? Ward scores on the rebound!'),true);
+ assert.equal(m.isFootballMomentCue('The goal stands. The visitors are level!'),true);
+ assert.equal(m.isFootballMomentCue('The goal stands?'),false);
+ assert.equal(m.isFootballMomentCue('If the goal stands, the visitors are level.'),false);
+ assert.equal(m.momentSpeechHint('The goal stands. The visitors are level!',true),undefined,'the decision alone does not request a second recording');
 });
 
 // The live desk, as editor-desk.test.mjs drives it: a real signed room and the real controller; only the provider is scripted.
