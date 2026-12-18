@@ -185,3 +185,4 @@ These decisions are proposed for Mark 2. “Accepted baseline” means the docum
 - [ADR-148 · Keeping the play when the scoreboard flickers](148-keeping-the-play-when-the-scoreboard-flickers.md)
 - [ADR-149 · Reporting the current play](149-reporting-the-current-play.md)
 - [ADR-150 · A sample room before anyone arrives](150-first-visit.md)
+- [ADR-151 · Search for listed rooms](151-listed-room-search.md)

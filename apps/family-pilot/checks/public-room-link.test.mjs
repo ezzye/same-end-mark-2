@@ -61,7 +61,7 @@ function setup(search,rooms,hash='',options={}){
  Object.defineProperty(globalThis,'localStorage',{value:options.storage??new MemoryStorage(),configurable:true});
  let directory;
  try {
-  directory=mountRoomDirectory({request,host:options.host||(()=>null),follows:options.follows,resumeOwn:options.resumeOwn,canBrowse:options.canBrowse,ready:options.ready||(()=>true),canEnter:options.canEnter||(()=>true),canAutoJoin:options.canAutoJoin,browsingFromRoom:options.browsingFromRoom,approvalEntry:options.approvalEntry,
+  directory=mountRoomDirectory({request,host:options.host||(()=>null),follows:options.follows,followerRooms:options.followerRooms,resumeOwn:options.resumeOwn,canBrowse:options.canBrowse,ready:options.ready||(()=>true),canEnter:options.canEnter||(()=>true),canAutoJoin:options.canAutoJoin,browsingFromRoom:options.browsingFromRoom,approvalEntry:options.approvalEntry,
    sealFollow:options.sealFollow,viewerSessionKey:options.viewerSessionKey,join:options.join|| (async url=>{joins.push(url);return true;})});
  } finally {
   globalThis.setInterval=old;
@@ -542,4 +542,21 @@ test('a held room is Earlier and the cards say Live now',async()=>{
  const cards=page.nodes.get('directory-rooms').children;
  assert.deepEqual(cards.map(badge),['Live now','Earlier'],'live rooms come before earlier ones');
  assert(cards[1].children.some(child=>child.tagName==='a'),'an Earlier room can still be opened');
+});
+
+test('a public target never resolves from a previously opened member link or a follower lookup',async()=>{
+ let lookups=0;
+ const page=setup('?publicRoom='+id,[],'',{
+  list:()=>({rooms:[room(other)],followers:1}),
+  follows:{load:async()=>true,has:()=>true,list:()=>[]},
+  followerRooms:{lookups:async()=>{lookups++;return []}},
+ });
+ page.directory.linked({...room(id),title:'Private card'},'A'.repeat(43),id);
+ page.directory.navigate();
+ await tick();await tick();
+ assert.equal(lookups,0);
+ assert.equal(page.nodes.get('directory-status').textContent,'This room is no longer listed. Choose another room.');
+ const cards=page.nodes.get('directory-rooms').children;
+ assert.deepEqual(cards.map(card=>card.children[0].textContent),['Listed room']);
+ assert.deepEqual(page.joins,[]);
 });

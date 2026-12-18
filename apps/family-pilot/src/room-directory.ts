@@ -508,8 +508,10 @@ export function mountRoomDirectory({request,host,join,ready=()=>true,canEnter=()
    if (!stillNeeded()) return;
    const route=currentRoute();
    canReport=data.report===1;
-   const others=await followerOnly(data,background);
-   const links=new Map(linkedRooms.map(room=>[room.roomId,room]));
+   // A public landing must resolve against the anonymous listing even in a
+   // browser with a saved follow or a previously opened private link.
+   const others=route.kind==='none'?await followerOnly(data,background):[];
+   const links=new Map((route.kind==='none'?linkedRooms:[]).map(room=>[room.roomId,room]));
    const everyRoom:ListedRoom[]=[...data.rooms,...others].map(room=>{
     const linked=links.get(room.roomId);
     links.delete(room.roomId);
@@ -561,7 +563,7 @@ export function mountRoomDirectory({request,host,join,ready=()=>true,canEnter=()
      el('directory-status').textContent='Your link is below. Use Refresh rooms to try loading the room list again.';
      return;
     }
-    if (background && (pending.size || visitorIsEditing())) updateVisibleRooms([],undefined,true);
+    if (currentRoute().kind==='none' && background && (pending.size || visitorIsEditing())) updateVisibleRooms([],undefined,true);
     else clearRooms();
     el('directory-status').textContent = currentRoute().kind === 'none'
      ? 'Could not load rooms. Use Refresh rooms to try again.'

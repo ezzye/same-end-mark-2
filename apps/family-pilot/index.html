@@ -1073,9 +1073,13 @@ html:has(#sample-room[open],#explore-dialog[open]){overflow:hidden}
 @media(max-height:740px) and (max-width:740px){#sample-room #sample-log{height:114px}}
 
 /* Home has one active sample and two compact ways into a real room. */
-.se-header #explore{display:inline-flex;align-items:center;gap:8px;margin-left:auto;color:var(--soft);padding:0 9px;min-height:44px;font:700 16px/1 var(--body);cursor:pointer}
+.se-header #find-rooms,.se-header #explore{display:inline-flex;align-items:center;justify-content:center;gap:8px;min-width:44px;text-decoration:none;color:var(--soft);padding:0 9px;min-height:44px;font:700 16px/1 var(--body);cursor:pointer}
 #explore svg{width:20px;height:20px}
-.se-header #explore:hover{color:var(--u-accent)}
+.se-header #find-rooms{margin-left:auto}
+.se-header #explore:hover,.se-header #find-rooms:hover{color:var(--u-accent)}
+body[data-view=room] #find-rooms{display:none}
+@media(max-width:510px){#explore span{position:absolute;clip-path:inset(50%)}#find-rooms b{display:none}}
+@media(max-width:365px){#find-rooms span{display:none}}
 body[data-view=room] #explore,body[data-view=entry] #sample-card{display:none}
 #welcome:not(.hidden){display:flex;flex-direction:column;min-width:0;gap:20px}
 #welcome>*,.quick-room,.quick-room>*{min-width:0}
@@ -1185,7 +1189,7 @@ body:not([data-participated]) #room-feedback{display:none}
 
 </style></head>
 <body>
-<header class="se-header"><div class="se-brand"><svg class="se-mark" viewBox="0 0 40 32" width="40" height="32" aria-hidden="true" fill="none"><g stroke="currentColor" stroke-width="4.5"><rect x="3" y="10" width="20" height="15" rx="5" transform="rotate(-16 13 18)"/><rect x="17" y="6" width="20" height="15" rx="5" transform="rotate(-16 27 14)"/></g></svg><span>same<b>end</b></span></div><nav id="se-tabs" class="se-tabs" aria-label="Screens"><p id="se-tabs-status" role="status" aria-live="polite"></p><div class="se-tabs-row"><button type="button" id="tab-home" data-tab="home" data-view-target="board" aria-controls="room-home-dialog">Home</button><button type="button" data-tab="room" data-view-target="entry">Room</button><button type="button" data-tab="people" aria-haspopup="dialog" aria-controls="people-dialog">People<span id="people-waiting" class="se-tab-badge" aria-hidden="true" hidden></span></button></div></nav><button id="explore" type="button" data-open-page="explore" aria-haspopup="dialog"><svg viewBox="0 0 24 24" width="24" height="24" stroke="currentColor" stroke-width="2" fill="none" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 5q5-2 9 1 4-3 9-1v14q-5-2-9 1-4-3-9-1Zm9 1v14"/></svg><span>Explore</span></button><span id="room-status" class="small" role="status">No room joined</span><button type="button" class="se-theme" data-theme-toggle aria-label="Change appearance" title="Change appearance">◐</button></header>
+<header class="se-header"><div class="se-brand"><svg class="se-mark" viewBox="0 0 40 32" width="40" height="32" aria-hidden="true" fill="none"><g stroke="currentColor" stroke-width="4.5"><rect x="3" y="10" width="20" height="15" rx="5" transform="rotate(-16 13 18)"/><rect x="17" y="6" width="20" height="15" rx="5" transform="rotate(-16 27 14)"/></g></svg><span>same<b>end</b></span></div><nav id="se-tabs" class="se-tabs" aria-label="Screens"><p id="se-tabs-status" role="status" aria-live="polite"></p><div class="se-tabs-row"><button type="button" id="tab-home" data-tab="home" data-view-target="board" aria-controls="room-home-dialog">Home</button><button type="button" data-tab="room" data-view-target="entry">Room</button><button type="button" data-tab="people" aria-haspopup="dialog" aria-controls="people-dialog">People<span id="people-waiting" class="se-tab-badge" aria-hidden="true" hidden></span></button></div></nav><a id="find-rooms" href="/rooms/" aria-label="Search listed rooms" title="Search listed rooms"><svg viewBox="0 0 24 24" width="23" height="23" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" aria-hidden="true"><circle cx="10" cy="10" r="7"/><path d="m15 15 6 6"/></svg><span>Search<b> rooms</b></span></a><button id="explore" type="button" data-open-page="explore" aria-haspopup="dialog"><svg viewBox="0 0 24 24" width="24" height="24" stroke="currentColor" stroke-width="2" fill="none" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 5q5-2 9 1 4-3 9-1v14q-5-2-9 1-4-3-9-1Zm9 1v14"/></svg><span>Explore</span></button><span id="room-status" class="small" role="status">No room joined</span><button type="button" class="se-theme" data-theme-toggle aria-label="Change appearance" title="Change appearance">◐</button></header>
 
 <p id="startup-guidance" class="notice" role="status" tabindex="-1">Opening Same End…</p>
 <button id="startup-retry" type="button" hidden>Try again</button>
@@ -1226,7 +1230,7 @@ body:not([data-participated]) #room-feedback{display:none}
    <label><input id="entry-undertaking" type="checkbox"> I own this content and so can share it freely</label>
    <p class="small">With permission · 8 devices · Sharing, downloads and optional listing.</p>
   </fieldset>
-  <label class="se-entry-cover"><input id="entry-public" type="checkbox"> List this room for everyone on Home</label>
+  <label class="se-entry-cover"><input id="entry-public" type="checkbox" autocomplete="off"> List publicly on Home and in web search</label>
   <p class="small">Followers can find unlisted rooms.</p>
   <p id="entry-join" class="small se-entry-note" hidden>Followers can join. Others ask to follow.</p>
   <label class="se-entry-cover" id="entry-cover-setting" hidden><input id="entry-cover" type="checkbox" checked> Show a recent feed photo on my listed room’s public card</label>
@@ -1265,7 +1269,7 @@ body:not([data-participated]) #room-feedback{display:none}
      <label><input id="page-undertaking" type="checkbox"> I own this content and so can share it freely</label>
      <p class="small">Ticking this unlocks up to eight devices, sharing and downloads, and lets you show the page on Home.</p>
     </fieldset>
-    <label><input id="page-list-public" type="checkbox"> Show this page on Home</label>
+    <label><input id="page-list-public" type="checkbox" autocomplete="off"> List publicly on Home and in web search</label>
     <p id="page-join" class="small" hidden>People who find it on Home ask to follow you. Followers you already accepted can join.</p>
     <label class="se-entry-cover" id="page-cover-setting" hidden><input id="page-cover" type="checkbox"> Show a recent feed photo on this page’s public card</label>
     <p id="page-create-error" class="notice error hidden" role="alert"></p>
@@ -1376,7 +1380,7 @@ body:not([data-participated]) #room-feedback{display:none}
       <p>Open Catch up for earlier posts. Play a moment again when a device holding it is connected. A room marked <b>Away</b> has nobody there to share it right now.</p>
     </article>
   </div>
-  <details><summary>Finding rooms</summary><p>Hosts choose which rooms appear on Home. Open a personal link directly or paste it into <b>Join a room</b>. A link from another member can require approval. If the host is away, they can review a follow request when they return.</p></details>
+  <details><summary>Finding rooms</summary><p><a href="/rooms/">Search listed rooms</a> by name, host or topic. A public listing can appear in web searches. Choose <b>Unlist room</b> to remove it from Same End search. Search engines may keep an older result for a while.</p><p>For an invitation, open the link or paste it into <b>Join a room</b>. A link from another member can require approval.</p></details>
   <details><summary>Sharing and privacy</summary><p>Rooms start private. Open Hosting settings for listing, downloads and transcription choices. Check <b>Privacy and sharing</b> for what leaves your device. Connection details and the Bunny delivery helper are under Room settings.</p></details>
   <details class="small" id="home-chat-privacy"><summary>How the room uses chat</summary><p>When the host names the programme in chat, Same End can look up that title and send it with the transcript to OpenAI or DeepSeek for the room’s writing. Guest chat and ordinary replies stay in the room. If you choose Send to room and DeepSeek on an Editor question, your short answer can go to DeepSeek as a hint for a report.</p></details>
   <div class="site-links"><button type="button" data-open-page="about">About</button><button type="button" data-open-page="rules">House rules</button></div>
@@ -1453,19 +1457,19 @@ body:not([data-participated]) #room-feedback{display:none}
   <p id="room-undertaking-status" role="status"></p>
   <label><input id="room-undertaking" type="checkbox"> I own this content and so can share it freely</label>
   <button type="button" id="room-undertaking-save" class="secondary">Unlock sharing and listing</button></div>
-  <h3>Homepage listing</h3>
+  <h3>Public listing</h3>
   <p id="directory-host-status" role="status"></p>
-  <p class="small">Listing shows the title, description and host name on the homepage.</p>
+  <p class="small">The room title, description and host name can appear in search results.</p>
   <form id="directory-listing">
     <label>Room title<input name="title" maxlength="80" required></label>
     <label>About this room<textarea name="description" maxlength="400" required></textarea></label>
     <label>Host display name<input name="host" maxlength="60" required></label>
-    <label><input name="listed" type="checkbox"> List this room for everyone on Home</label>
+    <label><input name="listed" type="checkbox" autocomplete="off"> List publicly on Home and in web search</label>
     <p class="small">Your followers can find your room even when the public listing is off.</p>
     <p id="directory-join-setting" class="small">People who find it on Home ask to follow you. Followers you already accepted can join.</p>
     <label id="directory-cover-setting" hidden><input name="cover" type="checkbox"> Show the latest feed photo on my public room card, including while I’m away</label>
     <button type="submit" id="directory-save">Save listing</button>
-    <button type="button" id="directory-unlist" class="secondary">Hide from homepage</button>
+    <button type="button" id="directory-unlist" class="secondary">Unlist room</button>
   </form>
   <h3>Your question for new followers</h3>
   <p class="small">Ask for a social handle or how you know each other. Check the answer with the person before you accept. Anyone who can see the room card can see your question. The room service can read the answer. Leave it blank to ask nothing. Personal invitations skip this question.</p>

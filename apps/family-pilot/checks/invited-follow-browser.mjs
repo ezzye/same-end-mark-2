@@ -76,7 +76,26 @@ try {
   await again.locator('#se-tabs [data-tab=home]').click();
   await again.click('#directory-refresh');
   const next=again.locator('.directory-room-card').filter({hasText:'Another private room'});
-  await next.getByRole('button',{name:'Join room',exact:true}).click();
+  const join=next.getByRole('button',{name:'Join room',exact:true});
+  await join.waitFor();
+  // The same profile really is an accepted follower with access on Home.
+  // Public search and public landing links must still ignore this room.
+  const search=await guest.context().newPage();
+  await search.goto(new URL('rooms/',base).href);
+  await search.getByText('No rooms listed right now.',{exact:true}).waitFor();
+  await search.fill('#search','Another private room');
+  assert.equal(await search.locator('#results article').count(),0);
+  assert(!(await search.content()).includes('Another private room'));
+  const privateId=await later.evaluate(()=>{
+    const params=new URLSearchParams(new URL(document.querySelector('#invite-output').value).hash.slice(1));
+    return params.get('room')??params.get('go')?.split('.')[0];
+  });
+  assert(privateId);
+  await search.goto(base+'?publicRoom='+privateId);
+  await search.locator('#directory-status').filter({hasText:'no longer listed'}).waitFor();
+  assert.equal(await search.locator('.directory-room-card').count(),0);
+  await search.close();
+  await join.click();
   await again.waitForFunction(()=>document.body.dataset.view==='room'&&document.querySelector('#unified-room-name')?.textContent==='Another private room');
   assert.equal(await later.locator('#directory-requests button').count(),0);
   const stranger=await open();

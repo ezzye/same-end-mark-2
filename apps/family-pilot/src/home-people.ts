@@ -15,7 +15,7 @@ export function roomState(room: {availability?: string; held?: boolean}): RoomSt
   if (room.availability === 'host-away') return 'away';
   return room.held === true ? 'earlier' : 'live';
 }
-const stateOrder: Record<RoomState, number> = {live: 0, earlier: 1, away: 2};
+export const stateOrder: Record<RoomState, number> = {live: 0, earlier: 1, away: 2};
 
 /** Rooms from people you follow come first; within each group, live rooms before earlier ones before away ones. */
 export const roomOrder = (room: {availability?: string; held?: boolean}, followed: boolean) => (followed ? 0 : 3) + stateOrder[roomState(room)];

@@ -1,6 +1,6 @@
 # ADR-150 · A sample room before anyone arrives
 
-18 December 2026. Local proposal and implementation for owner review. No public launch.
+18 December 2026. First implemented locally for review. The subsequent release request includes this change and [public listing search](151-listed-room-search.md).
 
 ## Decision
 
@@ -16,4 +16,4 @@ Explore is a separate illustrated page in the existing site-page shell. Hosting 
 
 ## Verification and limits
 
-Run the normal build and Node suite with the pinned transcription model, then run `node checks/sample-room-browser.mjs` from the family pilot. Set `SAMPLE_WEBKIT` to a compatible Playwright WebKit launcher for the second engine. Also check app tabs, personal invitations, approvals, follow removal, listed room naming and camera sharing. These are local synthetic checks. They cannot establish physical-device acceptance, user acquisition or demand. Keep the site’s existing search exclusion and deployment rules. Treat discoverability of a standalone public sample as a separate decision.
+Run the normal build and Node suite with the pinned transcription model, then run `node checks/sample-room-browser.mjs` from the family pilot. Set `SAMPLE_WEBKIT` to a compatible Playwright WebKit launcher for the second engine. Also check app tabs, personal invitations, approvals, follow removal, listed room naming and camera sharing. These are local synthetic checks. They cannot establish physical-device acceptance, user acquisition or demand. The sample and invitation entry remain under the application’s search exclusion. Only the separate public listing surface changes under ADR-151.
