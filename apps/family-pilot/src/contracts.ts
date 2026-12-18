@@ -88,6 +88,11 @@ export interface PeerEngine {
   sendLiveHead?(peerId:string,head:unknown):boolean;
   sendLiveWithdraw?(peerId:string,epochId:string,descriptor:ObjectDescriptor):boolean;
   sendLiveUrgent?(peerId:string,epochId:string,descriptor:ObjectDescriptor):boolean;
+  /** A current grant, recent payload or just-completed upload to a willing relay. */
+  leadingLiveRelay?(hash:string):string|undefined;
+  /** Age in ms of substantial incoming data on this live attempt before its first verified piece.
+   * This timing hint never grants credit, proves integrity or makes anything playable. */
+  partialLivePieceAge?(peer:string,hash:string,signal:AbortSignal):number|undefined;
   /** Reports a complete live upload after the ordered transfer closes. */
   observeLiveUploads?(listener:(peer:string,hash:string,elapsedMs:number)=>void):()=>void;
   /** Tracks a live media request while queued or serving and its verified piece acknowledgements. */

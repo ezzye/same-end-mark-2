@@ -263,8 +263,23 @@ export function createEdgeStreamRoom(o:Options){
         return id!==peer&&compact(id)&&o.forwards?.(id)===true&&!!ready&&ready.sequence>0&&ready.until!==-Infinity;
       });
     }
-    return !!o.privateKey&&!!d&&fresh()&&compact(peer)&&started!==undefined&&Date.now()-started<config.swarm.sharerSpreadMs&&
-      have.holders(d.sequence,links()).some(id=>id!==peer);
+    if(!o.privateKey||!d||!fresh()||!compact(peer)||started===undefined||Date.now()-started>=config.swarm.sharerSpreadMs)return false;
+    const alternatives=have.holders(d.sequence,links()).filter(id=>id!==peer);
+    if(!alternatives.length)return false;
+    // In the second half of the initial fill, an existing request can use
+    // spare host capacity if every alternative is measured below programme
+    // pace. Compare one media interval with two copies (2 × 8 bits × 1000 ms).
+    // This only drops the ordinary spread hint. Keep active transfers protected.
+    const target=config.delayLadderSeconds[device.startRung-1]*config.ready.bufferFraction;
+    if(d.kind==='media'&&d.sequence*config.fragmentSeconds>target/2&&
+       d.sequence<=Math.ceil(target/config.fragmentSeconds)&&pictureActive&&situation&&firstCopies){
+      const {level,upload}=situation.snapshot();
+      if(!level&&!upload.pressed&&upload.bitsPerSecond&&d.durationMs>0&&upload.bitsPerSecond*d.durationMs>=16_000*d.lengthBytes){
+        const {relayCapacity}=firstCopies.snapshot();
+        if(alternatives.every(id=>relayCapacity[id]>0&&relayCapacity[id]<1))return false;
+      }
+    }
+    return true;
   }
   function noteHave(peer:string,hash:string,seq:number){
     have.note(peer,seq);
@@ -394,7 +409,7 @@ export function createEdgeStreamRoom(o:Options){
   /** First copies that have waited too long go to the next neighbour, and then to everyone. */
   function settleFirstCopies(){
     if(!firstCopies||!fresh())return;
-    for(const step of firstCopies.due(spreaders(),peers.size-1)){
+    for(const step of firstCopies.due(spreaders(),peers.size-1,hash=>engine.leadingLiveRelay?.(hash))){
       const d=known.get(step.hash);
       if(d&&step.to&&keepFor(step.to,d))continue;
       if(step.to)firstCopies.drop(step.hash);
@@ -652,6 +667,12 @@ export function createEdgeStreamRoom(o:Options){
     holders:f=>pendingProbe||probeOnly&&f.id!==probeOnly?[]:fragmentSuppliers(f),rank:id=>o.isHost(id)?1:0,
     parallel:()=>network.state()==='probing'?1:parallelRequests({deliveryBitsPerSecond:meter.bitsPerSecond(),fragmentBytes:sampleBytes,settings:config.swarm}),
     urgent:f=>f.sequence===0||waitingFor(f.sequence),
+    partialAge:(peer,f,signal)=>{
+      if(!f.sequence||peer===WEB_SOURCE_PEER||o.isHost(peer)||network.state()!=='normal')return;
+      // The initial fill has time in reserve. Once playback has begun keep deadline repair immediate.
+      if(waitingFor(f.sequence)&&(everPresented||sink?.snapshot().state!=='filling'))return;
+      return engine.partialLivePieceAge?.(peer,f.id,signal);
+    },
     cursor:f=>f.sequence===priorityCursor(),
     openingCursor:f=>openingCursor(f.sequence),
     refill:f=>protectedRefill(f.sequence),

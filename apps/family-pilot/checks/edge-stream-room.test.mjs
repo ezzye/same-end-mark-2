@@ -1769,3 +1769,82 @@ test('goal recovery uses only the current host’s locally held, published strea
    assert.equal(host.room.localGoalSource(clock),undefined);assert.equal(reads,1);
  }finally{f.close()}
 });
+
+// Give each successful host transfer an explicit duration. Both halves of a
+// relay report must reach the host before it may conclude an alternative is slow.
+async function openingRoutes(t,{target=14,hostMs=600,relayMs=3500,proof=true,spacing=2000,largeBytes=0,unproven}={}){
+ const f=await fixture({firstCopy:true,roles:true});
+ t.after(()=>f.close());
+ f.config.delayLadderSeconds[1]=target;
+ const host=f.node('host',{host:true,setPictureBits:()=>true});
+ const ids=['a','b','leaf'],grants=seq=>f.heads.filter(h=>h.from==='host'&&h.head.capability===FIRST_COPY&&h.head.sequence===seq);
+ for(const id of ids){
+  const n=f.node(id,{forward:id!=='leaf'});n.state.buffered=12;f.connect('host',id);
+ }
+ for(const [i,a]of ids.entries())for(const b of ids.slice(i+1))f.connect(a,b);
+ const start=20_000;
+ host.state.now=start;
+ await host.room.publish(input('init',0));
+ await until(()=>ids.every(id=>f.nodes.get(id).items.includes(0)));
+ const last=Math.ceil(target/f.config.fragmentSeconds);
+ async function publish(seq){
+  host.state.now=start+seq*spacing;
+  const d=input('media',seq);
+  if(seq===last&&largeBytes)d.bytes=new Uint8Array(largeBytes).fill(9);
+  await host.room.publish(d);
+  await until(()=>ids.every(id=>f.nodes.get(id).items.includes(seq)));
+  const {infoHash,epochId}=grants(seq)[0].head;
+  host.state.uploaded(grants(seq)[0].to,infoHash,hostMs);
+  if(proof&&seq<last){
+   const supplier=grants(seq)[0].to;
+   host.room.message('leaf',{op:'LIVE_HEAD',head:{capability:'edge-stream/relay-download',supplier,elapsedMs:relayMs,sequence:seq,infoHash,epochId}});
+   if(supplier!==unproven)host.room.message(supplier,{op:'LIVE_HEAD',head:{capability:'edge-stream/relay-upload',receiver:'leaf',elapsedMs:relayMs,sequence:seq,infoHash,epochId}});
+  }
+ }
+ for(let n=1;n<last;n++){await publish(n);assert.equal(grants(n).length,1,'single ordinary first offer');}
+ await publish(last);
+ return {f,host,last,grants,publish};
+}
+
+test('opening deferral lets an existing request use a spare host if every alternate relay is measured slow',async t=>{
+ const {host,last,grants,publish}=await openingRoutes(t);
+ const wait=n=>host.room.defer(grants(n)[0].head.infoHash,'leaf');
+ assert.equal(grants(last).length,1,'no extra reservation');
+ assert.equal(wait(3),true,'ordinary early distribution');
+ assert.equal(wait(4),false,'the window follows the configured 14-second delay');
+ assert.equal(wait(last-1),false,'one early gap can hold all of the later pieces');
+ assert.equal(wait(last),false);
+ await publish(last+1);
+ assert.equal(wait(last+1),true,'new lookahead retains the normal spreading hint');
+ host.state.now+=12000;
+ assert.equal(wait(last),true,'stale relay measurements restore the ordinary hint');
+});
+test('opening deferral keeps the ordinary hint without evidence of spare upload and slow alternatives',async t=>{
+ for(const opts of [{proof:false},{hostMs:1250},{relayMs:500},{largeBytes:14},{unproven:'a'},{unproven:'b'}]){
+  const {host,last,grants}=await openingRoutes(t,opts);
+  assert.equal(host.room.defer(grants(last)[0].head.infoHash,'leaf'),true,JSON.stringify(opts));
+ }
+});
+
+test('opening deferral keeps the pressure guard and original serving limit',async t=>{
+ const busy=await openingRoutes(t,{target:26,hostMs:900,spacing:1000});
+ const {upload}=busy.host.room.snapshot().controller.picture;
+ assert.equal(upload.pressed,true);
+ assert(upload.bitsPerSecond>=24,'the measured rate alone could cover two copies');
+ assert.equal(busy.host.room.defer(busy.grants(busy.last)[0].head.infoHash,'leaf'),true);
+ const {host,grants,last}=await openingRoutes(t,{target:30});
+ assert.equal(last,15);
+ const copy=grants(last)[0].head;
+ assert.equal(host.room.defer(copy.infoHash,'leaf'),false);
+ const gate=createStreamServeGate(2,3000);
+ t.after(()=>gate.close());
+ const a=await gate.acquire('a',()=>true);
+ const b=await gate.acquire('b',()=>true);
+ let served=false;
+ const queued=gate.acquire('leaf',()=>true,false,()=>false,
+  ()=>host.room.defer(copy.infoHash,'leaf'),()=>{served=true},last);
+ await Promise.resolve();
+ assert.equal(served,false,'normal upload limits still apply');
+ a();
+ const release=await queued;assert.equal(served,true);release();b();
+});
