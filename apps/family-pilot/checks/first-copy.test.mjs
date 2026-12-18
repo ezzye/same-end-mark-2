@@ -214,3 +214,47 @@ test('a failed initial offer clears the startup exception and a fresh epoch star
  k.c.reset();const to=k.c.begin('new',1,[initViewer('a'),initViewer('b')],1),other=to==='a'?'b':'a';
  assert.equal(k.c.begin('new-next',2,[...people(to),{...initViewer(other),spreads:false}],1),undefined);
 });
+
+test('a first copy making progress keeps one bounded turn, then the original fallback resumes',()=>{
+ const k=copies(),peers=people('a','b','c');
+ const to=k.c.begin('in flight',1,peers,2);
+ const leading=h=>h==='in flight'?to:undefined;
+ k.pass(3000);
+ assert.deepEqual(k.c.due(peers,2,leading),[]);
+ assert.equal(k.c.waitingFor('in flight'),to);
+ assert.equal(k.c.offerUrgent('in flight','other'),true,'a playback emergency still discovers the source');
+ k.pass(1999);assert.deepEqual(k.c.due(peers,2,leading),[]);
+ k.pass(1);const [again]=k.c.due(peers,2,leading);
+ assert(again.to&&again.to!==to);
+ assert.equal(k.c.snapshot().offeredAgain,1);
+ k.pass(3000);assert.deepEqual(k.c.due(peers,2,()=>again.to),[{hash:'in flight'}]);
+});
+
+test('the original relay can complete inside the extra turn without a second grant',()=>{
+ const k=copies(),peers=people('a','b');
+ const to=k.c.begin('x',1,peers,1);
+ k.pass(3750);assert.deepEqual(k.c.due(peers,1,()=>to),[]);
+ k.pass(930);assert.equal(k.c.held('x',to),true);
+ k.pass(1000);assert.deepEqual(k.c.due(peers,1,()=>to),[]);
+ assert.equal(k.c.snapshot().offeredAgain,0);
+ assert.equal(k.c.waitingFor('x'),undefined);
+});
+
+for(const why of ['different relay','different object','disconnected','no progress','withdrawn'])test('retry remains available for '+why,()=>{
+ const k=copies(),peers=people('a','b');
+ const to=k.c.begin('x',1,peers,1);
+ const other=peers.find(p=>p.id!==to).id;
+ k.pass(3000);
+ if(why==='disconnected')k.c.forget(to);
+ if(why==='withdrawn')peers.find(p=>p.id===to).spreads=false;
+ const hint=h=>why==='different relay'?other:why==='different object'&&h!=='y'||why==='no progress'?undefined:to;
+ assert.deepEqual(k.c.due(peers,1,hint),[{hash:'x',to:other}]);
+});
+
+test('a quiet upload loses its lead inside the extra turn',()=>{
+ const k=copies(),peers=people('a','b');
+ const to=k.c.begin('x',1,peers,1);
+ k.pass(3100);assert.deepEqual(k.c.due(peers,1,()=>to),[]);
+ k.pass(220);const [again]=k.c.due(peers,1,()=>undefined);
+ assert(again.to&&again.to!==to);
+});

@@ -53,10 +53,16 @@ test('a deferred duplicate leaves a slot for independent work and never blocks a
  gate.close();
 });
 
-for(const mode of ['parallel','advisory','serial with legacy viewer'])test(`real peer slots with ${mode} admission`,async testContext=>{
+for(const mode of ['parallel','advisory','aged duplicate','partial receive','serial with legacy viewer'])test(`real peer slots with ${mode} admission`,async testContext=>{
  const yielding=mode!=='parallel',legacy=mode==='serial with legacy viewer';
  const previous=globalThis.RTCPeerConnection, pcs=[], engines=[];
+ let clockShift=0;
+ if(mode==='aged duplicate'){
+  const clock=Date.now;
+  testContext.mock.method(Date,'now',()=>clock()+clockShift);
+ }
  const channels=new Map();
+ let checkPacket,sawPayload=false,sawMetadata=false;
  class Channel {
   readyState='open';bufferedAmount=0;ordered=true;maxRetransmits=null;maxPacketLifeTime=null;
   constructor(label){this.label=label;this.sent=[];}
@@ -65,7 +71,10 @@ for(const mode of ['parallel','advisory','serial with legacy viewer'])test(`real
    if(legacy&&data instanceof Uint8Array&&data.length===14&&data[4]===0&&data[9]===4)return;
    this.sent.push(data);
    const body=typeof data==='string'?data:data.slice().buffer;
-   queueMicrotask(()=>this.partner.onmessage?.({data:body}));
+   queueMicrotask(()=>{
+    this.partner.onmessage?.({data:body});
+    if(checkPacket&&this.label.startsWith('slot-')&&typeof data!=='string'&&data[4]===0)checkPacket(data);
+   });
   }
  }
  class PC {
@@ -86,7 +95,11 @@ for(const mode of ['parallel','advisory','serial with legacy viewer'])test(`real
    engines.push(engine);return engine;
   };
   const source=make('s',true), a=make('a'), b=make('b'), c=make('c');
-  source.observeLiveUploadDemand(peer=>({piece(){pieceProgress.set(peer,(pieceProgress.get(peer)??0)+1);},end(){}}));
+  source.observeLiveUploadDemand(peer=>{
+   // Age the second request immediately after it enters the source queue.
+   if(peer==='b'&&mode==='aged duplicate')queueMicrotask(()=>{clockShift=1600;});
+   return {piece(){pieceProgress.set(peer,(pieceProgress.get(peer)??0)+1);},end(){}};
+  });
   async function connect(viewer,id,provider,peer){
    const viewerStarts=id<peer;
    const listener=viewerStarts?provider:viewer,listenerPeer=viewerStarts?id:peer;
@@ -106,14 +119,35 @@ for(const mode of ['parallel','advisory','serial with legacy viewer'])test(`real
   const other=await source.put({kind:'media',track:'muxed',sequence:2,mediaStartMs:2000,durationMs:2000,mime:'video/mp4',codecConfigId:'x',bytes:Uint8Array.of(1,2,3)});
   media.add(part.infoHash);media.add(other.infoHash);
   const cancel=new AbortController();
-  let awaiting,relayStart,independent;
-  const copy=a.fetch(part,['s'],undefined,p=>{
+  let awaiting,relayStart,independent,lead;
+  const read=new AbortController();
+  const foreign=new AbortController();
+  const onWire=[];
+  if(mode==='partial receive')checkPacket=data=>{
+   if(sawPayload)return;
+   if(data.length<1024){
+    sawMetadata=true;onWire.push(a.partialLivePieceAge?.('s',part.infoHash,read.signal)===undefined);
+    return;
+   }
+   sawPayload=true;
+   onWire.push(Number.isFinite(a.partialLivePieceAge?.('s',part.infoHash,read.signal)),
+    a.partialLivePieceAge?.('s',part.infoHash,foreign.signal)===undefined,
+    a.partialLivePieceAge?.('s',other.infoHash,read.signal)===undefined,
+    a.partialLivePieceAge?.('b',part.infoHash,read.signal)===undefined);
+  };
+  const copy=a.fetch(part,['s'],read.signal,p=>{
    if(!relayStart&&p.remoteVerifiedBytes===16384){
+    lead=source.leadingLiveRelay(part.infoHash);
     awaiting=b.fetch(part,['s'],cancel.signal);awaiting.catch(()=>{});
     independent=c.fetch(other,['s']);relayStart=true;
    }
   });
   assert.deepEqual(await copy,bytes);assert(relayStart);
+  if(mode==='partial receive'){
+   assert(sawMetadata&&sawPayload);assert(onWire.length>4&&onWire.every(Boolean),'metadata, wrong generations and wrong objects cannot count');
+   assert.equal(a.partialLivePieceAge('s',part.infoHash,read.signal),undefined,'retired wire is no longer eligible');
+  }
+  assert.equal(lead,yielding?'a':undefined);
   assert.equal(pieceProgress.get('a'),legacy?3:7,'only distinct acknowledged pieces count, with a bounded legacy fallback');
   assert.deepEqual(await independent,Uint8Array.of(1,2,3));
   if(yielding&&!legacy){
@@ -121,6 +155,7 @@ for(const mode of ['parallel','advisory','serial with legacy viewer'])test(`real
    const requested=()=>control.partner.sent.some(frame=>typeof frame==='string'&&JSON.parse(frame).op==='OPEN');
    for(let i=0;i<20&&!requested();i++)await new Promise(resolve=>setTimeout(resolve,5));
    assert.ok(requested(),'the second receiver actually opened a source transfer');
+   if(mode==='aged duplicate')assert.equal(clockShift,1600);
    assert.ok(!control.sent.some(frame=>typeof frame==='string'&&JSON.parse(frame).op==='OPEN_ACK'),'the source held the duplicate before admission');
    cancel.abort();await assert.rejects(awaiting,{name:'AbortError'});
    assert.deepEqual(await b.fetch(part,['a']),bytes);
@@ -139,4 +174,73 @@ for(const mode of ['parallel','advisory','serial with legacy viewer'])test(`real
    assert.equal(relayed,0);
   }
  }finally{for(const engine of engines)engine.close();globalThis.RTCPeerConnection=previous;}
+});
+
+test('active relay follows the existing grant, payload and confirmation windows only',()=>{
+ let t=0,valid=true;
+ const hints=createLiveDuplicateYield(()=>t);
+ const first=hints.admit('x','a',()=>valid);
+ assert.equal(hints.leading('x'),'a');
+ assert.equal(hints.leading('z'),undefined);
+ t=180;assert.equal(hints.leading('x'),undefined);
+ first.progress();t+=549;assert.equal(hints.leading('x'),'a');
+ t++;assert.equal(hints.leading('x'),undefined);
+ first.progress();first.release(true);
+ t+=249;assert.equal(hints.leading('x'),'a');
+ t++;assert.equal(hints.leading('x'),undefined);
+ const next=hints.admit('x','b',()=>valid);next.progress();
+ valid=false;assert.equal(hints.leading('x'),undefined);
+ valid=true;assert.equal(hints.leading('x'),undefined);
+ const last=hints.admit('x','c',()=>true);last.release(false);
+ assert.equal(hints.leading('x'),undefined);
+});
+
+for(const reason of ['urgent','stalled','withdrawn','finished','aborted','time limit','shutdown'])test('aged active copy yields only until '+reason,async t=>{
+ let now=10000,standing=true,urgent=false,admitted=false;
+ t.mock.method(Date,'now',()=>now);
+ const copies=createLiveDuplicateYield(()=>now),upload=copies.admit('one','relay',()=>standing);
+ const gate=createStreamServeGate(2);
+ try{
+  upload.progress();
+  const pending=gate.acquire('viewer',()=>true,false,()=>urgent,
+   ()=>copies.defer('one','viewer')?'forwarding':true,()=>{admitted=true;},1);
+  // Keep the relay moving through the ordinary 1.5-second deferral limit.
+  for(let i=0;i<4;i++){
+   now+=400;
+   upload.progress();gate.wake();
+   assert.equal(admitted,false,'same fragment was still flowing to the relay');
+  }
+  const other=await gate.acquire('next',()=>true,false,()=>false,()=>false,undefined,2);
+  assert.equal(typeof other,'function');other();
+  if(reason==='urgent')urgent=true;
+  if(reason==='stalled'){now+=549;gate.wake();assert.equal(admitted,false);now++;}
+  if(reason==='withdrawn')standing=false;
+  if(reason==='finished'){upload.release(true);now+=249;gate.wake();assert.equal(admitted,false);now++;}
+  if(reason==='aborted')upload.release(false);
+  if(reason==='time limit'){
+   now+=450;upload.progress();now+=449;gate.wake();assert.equal(admitted,false);now++;
+  }
+  if(reason==='shutdown'){gate.close();assert.equal(await pending,null);return;}
+  gate.wake();assert.equal(admitted,true);
+  (await pending)();
+ }finally{gate.close();}
+});
+
+test('ordinary hints, a revocation and an expired OPEN keep their original limits',async t=>{
+ let now=10000,current=true;
+ t.mock.method(Date,'now',()=>now);
+ const gate=createStreamServeGate(1);
+ try{
+  const ordinary=gate.acquire('slow',()=>true,false,()=>false,()=>true);
+  const revoked=gate.acquire('gone',()=>current,false,()=>false,()=>'forwarding');
+  const expired=gate.acquire('expired',()=>true,false,()=>false,()=>'forwarding');
+  now+=1500;current=false;gate.wake();
+  assert.equal(await revoked,null);
+  const done=await ordinary;
+  assert.equal(typeof done,'function');
+  now+=1500;done();
+  assert.equal(await expired,null);
+  const fallback=await gate.acquire('ordinary',()=>true,false,()=>false,()=>{throw Error('advisory failed')});
+  assert.equal(typeof fallback,'function');fallback();
+ }finally{gate.close();}
 });

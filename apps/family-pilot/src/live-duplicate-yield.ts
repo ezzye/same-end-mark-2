@@ -1,5 +1,5 @@
 // A queued duplicate can give an active forwarding upload a short lead.
-// This advisory is used only by the source's existing bounded serve gate.
+// Only the source uses this short-lived evidence for admission and re-offers.
 const FIRST_PAYLOAD_GRACE_MS=180, PROGRESS_GRACE_MS=550, RELAY_OFFER_GRACE_MS=250;
 type Copy={peer:string;granted:number;progress?:number;heldUntil?:number;current():boolean};
 
@@ -14,12 +14,18 @@ export function createLiveDuplicateYield(now=()=>performance.now()){
   }
   return copy;
  }
+ // The serve gate and the first-copy scheduler use the same short-lived evidence.
+ function leading(hash:string){
+  const copy=active(hash);
+  if(!copy)return;
+  if(copy.heldUntil!==undefined||
+     now()-(copy.progress??copy.granted)<(copy.progress===undefined?FIRST_PAYLOAD_GRACE_MS:PROGRESS_GRACE_MS))return copy.peer;
+ }
  return {
+  leading,
   defer(hash:string,peer:string){
-   const copy=active(hash);
-   if(!copy||copy.peer===peer)return false;
-   if(copy.heldUntil!==undefined)return true;
-   return now()-(copy.progress??copy.granted)<(copy.progress===undefined?FIRST_PAYLOAD_GRACE_MS:PROGRESS_GRACE_MS);
+   const relay=leading(hash);
+   return relay!==undefined&&relay!==peer;
   },
   admit(hash:string,peer:string,current:()=>boolean){
    for(const key of copies.keys())active(key);

@@ -14,6 +14,8 @@ export type LiveSwarmOptions<T>={
   /** Call `flowing` whenever new bytes arrive. Until the first call, the request may only be queued. */
   fetch:(peer:string,fragment:LiveFragment,signal:AbortSignal,flowing:()=>void)=>Promise<T>;
   deliver:(fragment:LiveFragment,value:T,peer:string,began:number,ended:number)=>void;
+  /** Optional unverified first-piece activity, in ms since reception. Only affects a move back to the sharer. */
+  partialAge?:(peer:string,fragment:LiveFragment,signal:AbortSignal)=>number|undefined;
   /** New wire bytes in the completed attempt, excluding any locally reverified pieces. */
   wireBytes?:(fragment:LiveFragment,value:T)=>number;
   /**
@@ -261,6 +263,18 @@ export function createLiveSwarm<T>(o:LiveSwarmOptions<T>):LiveSwarm{
         else{
           const idle=free(fragment,first.peer).filter(peer=>!busy(peer)&&canStart(peer));
           if(idle.length&&!first.controller.signal.aborted){
+            // A slow peer can already be sending the first piece. Keep it for at most one
+            // more move interval, never past the ordinary hedge or a full interval of silence.
+            // This does not turn 'flowing' on or interfere with a move away from the source.
+            if(waited<settings.moveAfterMs&&rank(first.peer)<=0&&idle.every(p=>rank(p)>0)&&
+                holders.get(fragment.id)!.includes(first.peer)){
+              const age=o.partialAge?.(first.peer,fragment,first.controller.signal);
+              if(age!==undefined&&age>=0){
+                const left=Math.min(settings.moveAfterMs-Math.max(waited,age),
+                  first.began+patience(first.peer,fragment,isUrgent)-t);
+                if(left>0){wakeIn=Math.min(wakeIn,left);continue;}
+              }
+            }
             release(first);
             // A cancelled OPEN can wait for the old wire to close. Keep it charged
             // to both limits, but let an idle relay fill the gap in a spare slot.

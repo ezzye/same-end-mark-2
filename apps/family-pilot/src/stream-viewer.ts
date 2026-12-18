@@ -145,8 +145,8 @@ export function createStreamViewer(o:{element:HTMLVideoElement;config:StreamingC
   const first=firstOpeningMedia;
   if(!first||first.sequence!==1||!(first.position>0&&first.position<=0.05)||!observingOpening())return span;
   const {currentTime,buffered:ranges}=o.element;
-  // Only resolve a borderline start. In particular, leave the larger
-  // threshold for starting on a slow connection alone.
+  // Resolve only this threshold. Do not inflate the buffer used by
+  // the independent rate check or its full slow-connection fallback.
   return currentTime===first.position&&ranges.length===1&&ranges.start(0)===currentTime&&
    span+currentTime>=target?target:span;
  }
@@ -170,7 +170,11 @@ export function createStreamViewer(o:{element:HTMLVideoElement;config:StreamingC
   else opening.reset();
  }
  function reserveAllowsStart(seconds:number){
-  return observingOpening()&&opening.eligible(now(),seconds,Math.max(startupBuffer,bufferTarget()));
+  if(!observingOpening())return false;
+  // Measure both windows in real playable seconds. Only the final comparison
+  // uses the same initial media timestamp check as an ordinary opening.
+  const required=opening.requiredSeconds(now(),seconds,Math.max(startupBuffer,bufferTarget()));
+  return required!==undefined&&readinessSeconds(seconds,required)>=required;
  }
  function recordOpeningReceipt(d:ObjectDescriptor,transfer?:TransferTiming){
   // The first successful native append may position the paused element at the

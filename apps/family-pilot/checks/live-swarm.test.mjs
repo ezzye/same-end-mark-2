@@ -490,3 +490,72 @@ test('queued handoff never steals a busy peer or interrupts bytes already arrivi
     assert.equal(w.swarm.stats().moves,0);assert.equal(w.got.at(-1).peer,'host');
   }finally{w.swarm.close();}
 });
+
+
+/** The release move branch sees an idle source at 600 ms. Only an active first peer piece can ask for more time. */
+function partialWorld(age, extra={}, settings={}){
+  const w=world({relay:{ms:()=>830,queued:true},host:{ms:()=>100}},settings,{
+    urgent:()=>false,rank:p=>p==='host'?1:0,partialAge:age,...extra
+  });
+  w.want(1);
+  return w;
+}
+async function reachMove(w){
+  await w.run(590);w.swarm.wake();await w.run(610);
+}
+test('when a relay is still sending its first piece, the idle host waits one bounded turn',async()=>{
+  let signal;
+  const w=partialWorld((peer,f,s)=>{
+    assert.equal(peer,'relay');assert.equal(f.id,'1');signal=s;return 17;
+  });
+  await reachMove(w);
+  assert.deepEqual(asked(w),['relay:1']);assert.equal(signal.aborted,false);
+  assert.equal(w.swarm.stats().carried.size,0,'only integrity-checked receipts count as deliveries');
+  await w.run();assert.equal(w.got[0].peer,'relay');assert.equal(w.swarm.stats().moves,0);
+  assert.equal(w.swarm.stats().inFlight,0);
+});
+for(const age of [undefined,Infinity,NaN,-1,600,999])test('no fresh first piece at '+age+' ms keeps the normal host fallback',async()=>{
+  const w=partialWorld(()=>age);await reachMove(w);await w.run();
+  assert.deepEqual(asked(w),['relay:1','host:1']);assert.equal(w.got[0].peer,'host');
+  assert(w.got[0].began>=600&&w.got[0].began<610);
+});
+test('a stalled first piece cannot restart the move deadline',async()=>{
+  for(const fresh of [false,true]){
+    let w;
+    w=world({a:{ms:()=>Infinity,queued:true},source:{ms:()=>100}}, {}, {
+      rank:p=>Number(p==='source'),urgent:()=>false,
+      partialAge:()=>fresh?0:w.now()-150});
+    w.want(1);await reachMove(w);assert.deepEqual(asked(w),['a:1']);
+    for(const t of [650,710,810,910,1130]){await w.run(t);w.swarm.wake();}
+    await w.run();assert.equal(w.got[0].peer,'source');
+    const limit=fresh?1200:750;
+    assert(w.got[0].began>=limit&&w.got[0].began<=limit+2);
+  }
+});
+test('host-to-peer and peer-to-peer moves stay prompt even during a partial piece',async()=>{
+  for(const first of ['host','relay']){
+    let ready=false;
+    const w=world({[first]:{ms:()=>Infinity,queued:true},other:{ms:()=>30,has:()=>ready}}, {},
+      {rank:p=>Number(p==='host'),urgent:()=>false,partialAge:()=>{throw Error('not a move to the host')}});
+    w.want(1);await w.run(590);ready=true;w.swarm.wake();await w.run();
+    assert.equal(w.got[0].peer,'other');assert(w.got[0].began<=605);
+  }
+});
+test('a lost relay or a withdrawn grace period restores the idle host immediately',async()=>{
+  for(const loseHolder of [false,true]){
+    let allowed=true;
+    const w=partialWorld(()=>allowed?0:undefined,{holders:()=>allowed||!loseHolder?['relay','host']:['host']});
+    await reachMove(w);assert.deepEqual(asked(w),['relay:1']);
+    allowed=false;w.swarm.wake();await w.run();
+    assert.equal(w.got[0].peer,'host');assert.equal(w.got[0].began,610);
+  }
+});
+test('a partial piece cannot displace a shorter urgent hedge deadline',async()=>{
+  const w=partialWorld(()=>0,{urgent:()=>true},{hedgeFirstMs:700});await reachMove(w);
+  assert.equal(w.log.length,1);await w.run();
+  assert.equal(w.got[0].peer,'host');assert(w.got[0].began>=700&&w.got[0].began<=702);
+});
+test('dropping a partial request retires its check without granting a replacement',async()=>{
+  const w=partialWorld(()=>0);await reachMove(w);w.swarm.dropBelow(2);await w.run();
+  assert.deepEqual(asked(w),['relay:1']);assert.equal(w.got.length,0);assert.equal(w.swarm.stats().inFlight,0);
+});

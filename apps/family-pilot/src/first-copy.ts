@@ -124,11 +124,16 @@ export function createFirstCopies(o:{settings:FirstCopySettings;fragmentMs:numbe
       return true;
     },
     /** Call about once a second. Returns the first copies that have waited too long and what to do about each. */
-    due(neighbours:readonly FirstCopyNeighbour[],others:number):FirstCopyStep[]{
+    due(neighbours:readonly FirstCopyNeighbour[],others:number,leading?:(hash:string)=>string|undefined):FirstCopyStep[]{
       const steps:FirstCopyStep[]=[],t=now();
       for(const [hash,copy] of copies){
         const available=neighbours.some(n=>n.id===copy.to&&n.spreads);
         if(copy.releasedAt===undefined&&(!available||t-copy.offeredAt>=settings.waitMs)){
+          // The offer clock starts before the relay gets a serving slot. Give
+          // an active first transfer at most one more fragment before reassigning.
+          // A withdrawal, a quiet wire and an urgent discovery still pass through.
+          if(available&&copy.tried.size===1&&settings.tries>1&&
+             t-copy.offeredAt<settings.waitMs+Math.min(o.fragmentMs,2000)&&leading?.(hash)===copy.to)continue;
           if(available)score(copy.to,0);
           copy.failed=true;
           const next=copy.tried.size<settings.tries?choose(copy.sequence,neighbours,others,copy.tried):undefined;

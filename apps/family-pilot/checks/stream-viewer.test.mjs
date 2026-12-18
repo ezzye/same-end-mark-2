@@ -504,12 +504,11 @@ function nativeOpeningFixture(start,{config=normalized,device='laptop',endAt=n=>
  globalThis.window={MediaSource:Source};URL.createObjectURL=()=> 'blob:opening';URL.revokeObjectURL=()=>{};
  const f=fixture({config,device,element,playoutFactory:undefined,now:()=>clock});
  const descriptor={kind:'init',sequence:0,mediaStartMs:0,durationMs:0,track:'muxed',mime:'video/mp4; codecs="avc1.42E01E"',codecConfigId:'opening',lengthBytes:87500};
- async function append(sequence,at){
+ async function append(sequence,at,timing={beganMs:at-1600,endedMs:at,remote:true,fromSource}){
   clock=at;const data=new Uint8Array(descriptor.lengthBytes);data[0]=sequence;
-  await f.viewer.append(sequence?{...descriptor,...refillFragment(sequence)}:descriptor,data,
-   {beganMs:at-1600,endedMs:at,remote:true,fromSource});
+  await f.viewer.append(sequence?{...descriptor,...refillFragment(sequence)}:descriptor,data,timing);
  }
- return {element,viewer:f.viewer,append,plays:()=>plays,close:async()=>{
+ return {element,viewer:f.viewer,append,tick:at=>{clock=at;f.viewer.tick();},plays:()=>plays,close:async()=>{
   try{await f.viewer.close();}finally{globalThis.window=original.window;URL.createObjectURL=original.create;URL.revokeObjectURL=original.revoke;}
  }};
 }
@@ -586,6 +585,87 @@ for(const device of ['phone','laptop'])test('30 second opening at the observed 4
   assert.equal(s.startupReserveWaitMs,null);
   await f.append(16,33000);assert.equal(f.plays(),1);
  }finally{await f.close();}
+});
+
+// Rounded arrival and continuous-end measurements from an opening over two
+// shared 400 kbit/s relays. Delivery remains below programme speed.
+const slowArrivals=[
+ // request, receipt, append (ms), end of the first media range (s)
+ [5131,6400,6404,1.995463],[5176,6566,6569,3.992379],[6812,9269,9271,5.989296],
+ [9552,14121,14123,7.986212],[10841,14622,14624,9.983128],[14622,19045,19047,11.980044],
+ [15512,19264,19266,13.976960],[17505,19865,19868,15.973876],[19264,21616,21619,17.994012],
+ [20949,24949,24952,19.990928],[23179,26988,26990,21.987844],[24949,29085,29088,23.984760],
+ [26988,31150,31152,25.981677],[31150,33431,33433,27.978593],[31660,36072,36081,29.975509],
+ [34724,37696,37698,31.995645],[36072,39023,39029,33.992561],
+];
+for(const device of ['phone','laptop'])test('a slow '+device+' counts its native origin once at the computed reserve',async()=>{
+ const f=nativeOpeningFixture(smallLead,{config:thirty,device,endAt:n=>slowArrivals[n-1][3]});
+ try{
+  f.viewer.setStreamAvailable(true);
+  await f.append(0,500);
+  let tick=1000;
+  for(const [i,[beganMs,endedMs,at]] of slowArrivals.entries()){
+   while(tick<at){f.tick(tick);tick+=1000;}
+   await f.append(i+1,at,{beganMs,endedMs,remote:true,fromSource:i===7||i===15});
+   await new Promise(resolve=>setImmediate(resolve));
+   if(i<15)assert.equal(f.plays(),0,'fragment '+(i+1)+' still needs real growth');
+   if(i===14)assert.equal(f.viewer.snapshot().state,'slow');
+   if(i===15){
+    // Worse window gained 5.990748 s. The target is 32.009252 s.
+    assert.equal(f.plays(),1,'the end at 31.995645 s clears the existing 50 ms allowance');
+    const s=f.viewer.snapshot();
+    assert.equal(s.startupReason,'reserve');
+    assert.equal(s.bufferTargetSeconds,30);
+    assert(Math.abs(s.startupPlayableSeconds-31.955645)<1e-6,'report only playable time');
+    assert.equal(s.startupReserveWaitMs,null);
+   }
+  }
+  assert.equal(f.plays(),1);
+ }finally{await f.close();}
+});
+
+async function slowBoundary({position=.04,start=position,sequence=1,shift=0,count=1,less=0,
+ earlier=8.010884,recent=7.987665,end=29.975509,breakHistory=false}={}){
+ let now=0;
+ const f=fixture({config:thirty,now:()=>now});
+ try{
+  f.viewer.setStreamAvailable(true);
+  f.element.currentTime=position;
+  await f.viewer.append(refillFragment(sequence),new Uint8Array(90000));
+  f.element.currentTime+=shift;
+  for(let i=0;i<=16;i++){
+   now=1000*i;
+   if(i===12&&breakHistory){f.viewer.setNetworkPaused(true);f.viewer.setNetworkPaused(false);}
+   const b=end-less-(i<8?earlier+recent:i<16?recent:0);
+   f.element.buffered={length:count,start:n=>n?b+1:start,end:n=>n?b+3:b};
+   f.buffer(b-f.element.currentTime);
+  }
+  await Promise.resolve();
+  return f.viewer.snapshot();
+ }finally{await f.viewer.close();}
+}
+
+test('a healthy pair of windows can clear the slow check at fragment 15',async()=>{
+ const result=await slowBoundary();
+ assert.equal(result.startupReason,'reserve');
+ assert(Math.abs(result.startupPlayableSeconds-29.935509)<1e-6);
+});
+
+for(const [name,opts] of [
+ ['insufficient actual end',{less:.014}],
+ ['absent origin',{position:0,less:.04}],
+ ['origin beyond one frame of tolerance',{position:.051}],
+ ['later join',{sequence:5}],
+ ['changed playhead',{shift:.001,start:.041}],
+ ['shifted range start',{start:.039}],
+ ['split media',{count:2}],
+ ['a break in observation',{breakHistory:true}],
+ ['one real fragment missing',{end:31.978,earlier:3.97}],
+ ['too little growth in the first window',{end:34.04,earlier:3.94}],
+ ['too little growth in the second window',{end:34.04,recent:3.94}],
+])test('slow opening preserves the reserve for '+name,async()=>{
+ const result=await slowBoundary(opts);
+ assert.equal(result.startupReason,null);
 });
 
 test('30 second opening still gives a constrained source one additional reserve fragment',async()=>{
