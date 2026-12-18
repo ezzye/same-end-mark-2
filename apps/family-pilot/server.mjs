@@ -14,6 +14,7 @@ import {localRoomSnapshot} from './infra/local-room-snapshot.mjs';
 import {makeRoomDirectory,roomTitleMetadata,viewerAdmission,rememberRequestSession,RoomCapacityError,roomFullForViewer,
  RoomExpiredError,RoomClosedError,RoomSharingUnavailableError,roomSharingMessage,reportRoomSharing} from './infra/room-directory.mjs';
 import {plannedClaim,readPlannedClaim} from './infra/plan-invitations.mjs';
+import {bindDevice,revokedDevice} from './infra/room-devices.mjs';
 import {invitationAccess,useInvitation,InvitationUsedError,RoomLinkUnavailableError} from './infra/room-invitations.mjs';
 import {DIRECTORY_COVER_PATH,DIRECTORY_COVER_REQUEST_BYTES} from './infra/directory-cover.mjs';
 import {legacyPublisherResponse} from './infra/legacy-publisher-control.mjs';
@@ -208,7 +209,7 @@ export function createControlServer(options={}){
   const saved=pageStore.get(pageDirectoryKey(id))?.data;
   return saved?.roomId===id&&saved.listing?.listed===true?saved:null;
  }});
- const directory=makeRoomDirectory({safety,pushRelay,notes,planNotes,maxPeers,directSecret:createSecret||encode(32),hostAuthorised:(r,t)=>equal(t,r.hostHash),list:async()=>{expireRooms();return [...rooms.values(),...pageStore.listedPages().filter(page=>!rooms.has(page.roomId)).map(offlinePage)]},read:async id=>{expireRooms();return rooms.get(id)??expiredRoomLinks.get(id);},
+ const directory=makeRoomDirectory({openDevice:body=>pages(body,{boundDeviceOnly:true}),safety,pushRelay,notes,planNotes,maxPeers,directSecret:createSecret||encode(32),hostAuthorised:(r,t)=>equal(t,r.hostHash),list:async()=>{expireRooms();return [...rooms.values(),...pageStore.listedPages().filter(page=>!rooms.has(page.roomId)).map(offlinePage)]},read:async id=>{expireRooms();return rooms.get(id)??expiredRoomLinks.get(id);},
   mutatePageRequest:makePageRequestMutation({store:pageStore,readTells:pushRelay?async(id,room)=>readTells(rooms.get(id)):undefined,readEpoch:id=>{expireRooms();const data=rooms.get(id);return data?{data,requests:data.directoryRequests,membershipRevision:data.membershipRevision}:null},
    commit:(epoch,updated,ops)=>{
     if(storageFailed)throw Error('Local room storage unavailable');
@@ -229,6 +230,7 @@ export function createControlServer(options={}){
   mutate:async(id,fn,action)=>{
    expireRooms();const room=rooms.get(id);if(!room)throw Error('Room unavailable');
    const before=room.pageEpoch?JSON.stringify(directoryState(room)):undefined;
+   const devicesBefore=room.devices;
    const followersBefore=room.pageEpoch&&action==='followers'?JSON.stringify(room.followers):undefined;
    const tellAction=!!pushRelay&&['tell','tells','review','review-decision'].includes(action);
    if(tellAction)room.tells=readTells(room);
@@ -236,11 +238,18 @@ export function createControlServer(options={}){
    try{changed=fn(room,jpegBase64=>coverBytes.set(room,{revision:room.directoryCover.revision,jpegBase64}));
     if(tellAction&&action!=='review')saveTells(room,room.tells);
    }finally{delete room.tells;}
-   if(changed===false||['review','status','direct-status'].includes(action))return;
+   if(changed===false||['review','status','direct-status','pair-list'].includes(action))return;
    const followersChanged=action==='followers'&&followersBefore!==JSON.stringify(room.followers);
    if(room.pageEpoch&&(followersChanged||JSON.stringify(directoryState(room))!==before)){
     try{pageStore.setDirectory(id,{roomId:id,sourceKey:room.sourceKey,...directoryState(room)},followersChanged?(room.followers??null):undefined);}
     catch(error){storageFailed=true;throw error;}
+   }
+   const removed=revokedDevice(devicesBefore,room,action);
+   if(removed)for(const member of room.members.values()){
+    if(member.role!=='viewer'||member.viewerTokenHash!==removed.hash||member.sessionHash!==removed.session)continue;
+    room.members.delete(member.id);room.membershipRevision++;
+    send(member.ws,{type:'device-removed',roomId:id});member.ws.close(1008,'Device removed');
+    for(const peer of room.members.values())send(peer.ws,{type:'peer-left',id:member.id,revision:room.membershipRevision});
    }
    if(!room.directoryCover?.revision)coverBytes.delete(room);
    persist();
@@ -366,6 +375,21 @@ export function createControlServer(options={}){
    if(req.method==='GET'&&Object.hasOwn(PAGE_ASSETS,req.url)){
     const asset=PAGE_ASSETS[req.url],body=await readFile(new URL('./dist'+req.url,import.meta.url));
     if(body.length!==asset.bytes)throw Error('Page asset is incomplete');
+    // Safari asks for small byte ranges, including a two-byte capability check.
+    // This path only serves fixed, build-pinned sample assets.
+    if(asset.mime==='video/mp4'){
+     const headers={...security,'Content-Type':asset.mime,'Accept-Ranges':'bytes'};
+     const range=req.headers.range;
+     if(!range){res.writeHead(200,{...headers,'Content-Length':body.length});res.end(body);return;}
+     const m=/^bytes=(\d*)-(\d*)$/.exec(range);
+     const start=m?.[1]?Number(m[1]):Math.max(0,body.length-Number(m?.[2]));
+     const end=m?.[1]&&m[2]?Math.min(body.length-1,Number(m[2])):body.length-1;
+     if(!m||!Number.isSafeInteger(start)||start>end){
+      res.writeHead(416,{...headers,'Content-Range':'bytes */'+body.length});res.end();return;
+     }
+     res.writeHead(206,{...headers,'Content-Range':'bytes '+start+'-'+end+'/'+body.length,'Content-Length':end-start+1});
+     res.end(body.subarray(start,end+1));return;
+    }
     res.writeHead(200,{...security,'Content-Type':asset.mime,'Content-Length':body.length});res.end(body);return;
    }
    return reply(res,404,{error:'Not found'});
@@ -414,7 +438,8 @@ export function createControlServer(options={}){
       persist();
      }else{
       member.viewerTokenHash=hash(m.token).toString('hex');
-      if(grant==='invitation'&&useInvitation(room,m.token,sessionHash)){
+      if(grant==='device')bindDevice(room,m.token,sessionHash,Date.now());
+      if(grant==='device'||grant==='invitation'&&useInvitation(room,m.token,sessionHash)){
        if(room.pageEpoch){
         try{pageStore.setDirectory(room.roomId,{roomId:room.roomId,sourceKey:room.sourceKey,...directoryState(room)});}
         catch(error){storageFailed=true;throw error;}

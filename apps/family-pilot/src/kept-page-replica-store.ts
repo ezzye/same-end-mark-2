@@ -9,6 +9,8 @@ export interface KeptPageStore {
   readAsset(roomId:string,hash:string):Promise<Uint8Array|null>; putAsset(roomId:string,hash:string,bytes:Uint8Array):Promise<unknown>;
   prepareReplica(source:string,page:PageManifest,head:PageHead):Promise<unknown>;
   hasContent(roomId:string,hash:string):Promise<boolean>;
+  /** Read a part already named by a verified page and check its content hash. */
+  verifyPart?(roomId:string,hash:string):Promise<boolean>;
   /** The hashes of the current page's posts and files that this device holds. */
   heldContent(roomId:string,hashes?:readonly string[]):Promise<Set<string>>;
   putReplicaContent(roomId:string,headHash:string,hash:string,bytes:Uint8Array,preserveExisting?:boolean,requestedKeep?:boolean):Promise<unknown>;
@@ -140,6 +142,7 @@ function browserArchive(back:ArchiveBackend,transient=false,resumeGuest?:()=>boo
       }
       return held;
     },
+    async verifyPart(room,hash){return !!await read(room,hash);},
     async hasContent(room,hash){
       const r=await back.room(room);
       return !!r?.sizes[hash] && !!r.page?.entries.some(e=>e.hash===hash||e.assets?.includes(hash));

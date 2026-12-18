@@ -14,6 +14,7 @@ import {holderInventoryValid,holderLookupValid,replaceHolderInventory,holderLook
 import {makeRoomDirectory,roomTitleMetadata,roomUnlocked,roomSlots,roomFullForViewer,viewerAdmission,rememberRequestSession,matchesFollowerRequest,
  RoomExpiredError,RoomClosedError,RoomSharingUnavailableError,roomSharingMessage,reportRoomSharing,approvedRequest} from './room-directory.mjs';
 import {readPlannedClaim} from './plan-invitations.mjs';
+import {bindDevice,revokedDevice} from './room-devices.mjs';
 import {invitationAccess,useInvitation,InvitationUsedError,RoomLinkUnavailableError} from './room-invitations.mjs';
 import {DIRECTORY_COVER_PATH,DIRECTORY_COVER_REQUEST_BYTES} from './directory-cover.mjs';
 import {legacyPublisherResponse} from './legacy-publisher-control.mjs';
@@ -31,7 +32,7 @@ import {makeSiteSafety} from './site-safety.mjs';
 import {makeReportAlert,siteCompany,siteContact} from './report-alert.mjs';
 import {readFile} from 'node:fs/promises';
 import {ASR_HTTP_ASSETS} from '../asr-assets.mjs';
-import {PAGE_ASSETS} from '../photo-assets.mjs';
+import {COORDINATOR_ASSETS as PAGE_ASSETS} from '../photo-assets.mjs';
 import {readRenditionAssets,readPreviousRenditionAsset} from '../scripts/read-rendition-assets.mjs';
 import {makeStateStore} from './state-store.mjs';
 import {makePublicAdmission} from './public-admission.mjs';
@@ -52,7 +53,7 @@ const available=(room,now)=>room&&room.expiresAtMs>now&&(!room.pendingUntil||roo
 const copy=x=>structuredClone(x);
 const coverKey=id=>`DIRECTORY-COVER#${id}`;
 const ROOM_CAS_ATTEMPTS=32;
-const durableDirectoryActions=new Set(['undertakings','invite-create','invite-adopt','direct-create','direct-revoke','direct-enable','room-title','follow-question','listing','followers','viewer-auth']);
+const durableDirectoryActions=new Set(['undertakings','pair-create','pair-revoke','pair-stop','invite-create','invite-adopt','direct-create','direct-revoke','direct-enable','room-title','follow-question','listing','followers','viewer-auth']);
 
 // Storage contract supports optimistic, multi-item compare-and-swap; tests inject a memory implementation.
 export function makeAdapter({store,post,disconnect,secret,signalUrl,holderLookup=false,probeConnection,iceServers=[],turnProvider,now=()=>Date.now(),readAsset,readTranscriptionAsset,readFontAsset,commentary,programmeTranscriptionMode,programmeLookup,additionalFrontendOrigins=[],publicCreation=false,publicIdentitySecret,deliveryPolicy,audioDeliveryPolicy,renditionAssets,previousRenditionAsset,mediaLadder:mediaLadderConfiguration,logAdmission=entry=>console.log(JSON.stringify(entry)),pushRelay,ownerKey,reportAlert,contact,company,webSource}={}){
@@ -155,10 +156,23 @@ export function makeAdapter({store,post,disconnect,secret,signalUrl,holderLookup
    const claim=guest?await readPlannedClaim(store,room,guest.token,guest.sessionHash,now()):undefined;
    const result=fn(room,bytes=>{jpegBase64=bytes});
    if(result===skipWrite)return {room,result:false};
-   if((result===false&&directoryAction==='request')||['review','status','direct-status','follow-owner'].includes(directoryAction))return {room,result};
+   if((result===false&&directoryAction==='request')||['review','status','direct-status','follow-owner','pair-list'].includes(directoryAction))return {room,result};
    const tells=room.tells;
    delete room.tells;
+   const removed=revokedDevice(item.data.devices,room,directoryAction);
+   const departed=removed&&Object.entries(room.members).find(([,member])=>member.role==='viewer'&&
+    member.viewerTokenHash===removed.hash&&member.sessionHash===removed.session);
+   let connection;
+   if(departed){
+    const [socket,member]=departed;
+    const row=await store.get(`CONN#${socket}`);
+    if(row&&(row.data.memberId!==member.id||row.data.roomId!==id))continue;
+    if(row)connection={key:`CONN#${socket}`,expected:row.version,remove:true};
+    delete room.members[socket];
+    room.membershipRevision=(room.membershipRevision||0)+1;
+   }
    const writes=roomWrite(item,room,jpegBase64);
+   if(connection)writes.push(connection);
    if(isTellAction){
     if(tells?.length)writes.push({key:tellKey,expected:tellRow?.version,data:{epoch:room.expiresAtMs,tells},expiresAtMs:Math.max(...tells.map(note=>note.expiresAtMs))});
     else if(tellRow)writes.push({key:tellKey,expected:tellRow.version,remove:true});
@@ -180,7 +194,19 @@ export function makeAdapter({store,post,disconnect,secret,signalUrl,holderLookup
    }
    if(joinGuard)writes.push(await roomAdmissionCondition(id));
    if(claim)writes.push(claim);
-   if(await store.transact(writes))return {room,result};
+   if(await store.transact(writes)){
+    if(departed){
+     const [socket,member]=departed;
+     await Promise.all([
+      broadcast(room,{type:'peer-left',id:member.id,revision:room.membershipRevision},socket),
+      (async()=>{
+       await boundedPost(socket,{type:'device-removed',roomId:id});
+       await boundedConnectionCall(options=>disconnect(socket,options));
+      })()
+     ]);
+    }
+    return {room,result};
+   }
   }
   throw Error('Concurrent room update');
  }
@@ -243,7 +269,7 @@ export function makeAdapter({store,post,disconnect,secret,signalUrl,holderLookup
   if(!condition)throw new RoomClosedError();
   return {...condition,key:'NOTE#'+condition.key};
  }
- const directory=makeRoomDirectory({safety,pushRelay,notes,planNotes:notes,now,directSecret:secret,hostAuthorised:(r,t)=>equal(t,r.hostHash),read:async id=>(await getRoom(id))?.data,
+ const directory=makeRoomDirectory({openDevice:body=>pages(body,{boundDeviceOnly:true}),safety,pushRelay,notes,planNotes:notes,now,directSecret:secret,hostAuthorised:(r,t)=>equal(t,r.hostHash),read:async id=>(await getRoom(id))?.data,
   // Membership snapshots keep the host inline even when viewer records spill
   // to pages, so a cover read does not need to hydrate the viewer list.
   readCoverRoom:async id=>(await readRoomRoot(id))?.data,
@@ -560,6 +586,7 @@ export function makeAdapter({store,post,disconnect,secret,signalUrl,holderLookup
     member.ready=true;
     if(grant){
      member.viewerTokenHash=hash(m.token);
+     if(grant==='device')bindDevice(r,m.token,member.sessionHash,now());
      if(grant==='invitation')useInvitation(r,m.token,member.sessionHash);
      if(grant==='request')rememberRequestSession(r,member.sessionHash,m.token);
     }

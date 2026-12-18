@@ -1,4 +1,5 @@
-import {clickChatPost} from './test-nickname.mjs';
+import {clickChatPost,chooseTestNickname} from './test-nickname.mjs';
+import {freshInvitation} from './fresh-invitation-browser.mjs';
 import assert from 'node:assert/strict';
 import {chromium} from 'playwright';
 import {writeFile} from 'node:fs/promises';
@@ -21,13 +22,16 @@ try{
   await first.locator('#lasting-pages summary').click();
   await first.fill('#page-name','Our evenings');
   await first.locator('#lasting-pages summary').click();
-  await first.locator('#entry-public').setChecked(listed);
+  if(listed){
+    await first.click('.se-setup summary');
+    await first.check('#entry-undertaking');await first.check('#entry-public');await first.uncheck('#entry-cover');
+  }else assert.equal(await first.isChecked('#entry-public'),false);
   await first.click('#start-chat');
   await first.waitForFunction(()=>document.querySelector('#invite-output')?.value.includes('#go='));
-  const invitation=await first.inputValue('#invite-output'), id=new URL(invitation).hash.slice(4).split('.')[0];
+  const invitation=await freshInvitation(first), id=new URL(invitation).hash.slice(4).split('.')[0];
   assert.ok(id);
   const savedWords='A synthetic saved post for the next reader.';
-  await first.fill('#chat-name','Owner');
+  await chooseTestNickname(first,'Owner');
   await first.fill('#chat-text',savedWords);
   await clickChatPost(first);
   await first.waitForFunction(async roomId=>{
@@ -42,13 +46,15 @@ try{
   // The participant must have fetched the signed page and its post, not merely joined.
   await peer.locator('#room-timeline').getByText(savedWords,{exact:true}).first().waitFor({timeout:30000});
   report.checks.peerReadSavedPost=true;
+  const later=await freshInvitation(first);
+  assert.ok(later!==invitation);
   await owner.close();
   await peer.waitForFunction(()=>window.sameEndPilotTest?.snapshot().peers===0);
   const visitor=await newContext(),guest=await visitor.newPage();
   if(listed){
     const directory=await (await fetch(base+'/api/directory?includeAway=1')).json();
     const card=directory.rooms.find(room=>room.roomId===id);
-    assert.ok(card?.share);assert.notEqual(card.share,new URL(invitation).hash.slice(4).split('.')[1]);
+    assert.ok(card&&!card.share,'Public listings must not supply admission links');
     assert.equal(card.held,true,'coordinator must mark owner-absent page as held');
     assert.equal(card.title,'Our evenings','the page keeps its title when its owner leaves');
     await guest.goto(base);
@@ -56,18 +62,21 @@ try{
     await guest.locator('#se-tabs [data-tab=home]').click();
     const homeCard=guest.locator('.directory-room-card').filter({hasText:'Our evenings'});
     await homeCard.locator('.directory-room-badge').filter({hasText:/^Earlier$/}).waitFor();
-    await homeCard.getByRole('link',{name:'Join room'}).click();
-  }else await guest.goto(invitation);
+    await homeCard.getByRole('button',{name:'Ask to follow'}).waitFor();
+    assert.equal(await homeCard.getByRole('link',{name:'Join room'}).count(),0);
+    report.checks.noAutomaticPublicAdmission=true;
+  }
+  await guest.goto(later);
   await guest.waitForFunction(()=>document.querySelector('#chat-status')?.textContent?.includes('1 chat connection ready'));
   await peer.waitForFunction(()=>document.querySelector('#chat-status')?.textContent?.includes('1 chat connection ready'));
   await guest.locator('#room-timeline').getByText(savedWords,{exact:true}).first().waitFor({timeout:30000});
   report.checks.earlierAndPeerServedPost=listed;
-  await guest.fill('#chat-name','Visitor');
+  await chooseTestNickname(guest,'Visitor');
   await guest.fill('#chat-text','Anyone here for the evening?');
   await clickChatPost(guest);
   await peer.getByText('Anyone here for the evening?',{exact:true}).first().waitFor();
   report.checks.chatAfterOwnerDeparture=true;
   report.passed=true;
-  console.log('PASS Chrome owner-created saved post served by remaining peer and viewer-to-viewer chat after owner departure via '+(listed?'Earlier public directory card':'private invitation')+'.');
+  console.log('PASS Chrome owner-created saved post served by remaining peer and viewer-to-viewer chat after owner departure via '+(listed?'invitation after checking the Earlier public card':'private invitation')+'.');
 }catch(error){report.failure=String(error?.message??error).split('\n')[0];throw error;
 }finally{await browser?.close();await service.close();if(reportPath)await writeFile(reportPath,JSON.stringify(report,null,2)+'\n',{mode:0o600});}

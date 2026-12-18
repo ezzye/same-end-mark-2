@@ -107,7 +107,15 @@ try {
   await management.selectOption('#saved-pages',sibling.id);
   await management.click('#page-return');
   await management.waitForFunction(()=>document.querySelector('#invite-output')?.value.includes('#go='));
-  assert.ok(await management.inputValue('#invite-output')===sibling.invitation,'Sibling invitation was preserved');
+  // Returning to an owned room issues a new single-use invitation. Check
+  // the original unused invitation by actually opening it in a clean profile.
+  const next=new URL(await management.inputValue('#invite-output'));
+  assert.equal(next.origin,origin);
+  assert.ok(next.hash.startsWith('#go='+sibling.id+'.'),'Returned to the sibling room');
+  const siblingReader=await makeContext(),arrival=await siblingReader.newPage();
+  await arrival.goto(sibling.invitation);
+  await arrival.locator('#room-timeline > li:visible').getByText(sibling.word,{exact:true}).first().waitFor();
+  await siblingReader.close();
   await management.locator('#room-timeline > li:visible').getByText(sibling.word,{exact:true}).first().waitFor();
   checked.push('Sibling room, invitation and post survived.');
   await management.close();

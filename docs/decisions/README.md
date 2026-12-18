@@ -186,3 +186,5 @@ These decisions are proposed for Mark 2. “Accepted baseline” means the docum
 - [ADR-149 · Reporting the current play](149-reporting-the-current-play.md)
 - [ADR-150 · A sample room before anyone arrives](150-first-visit.md)
 - [ADR-151 · Search for listed rooms](151-listed-room-search.md)
+- [ADR-152 · Keeping and pairing devices](152-keeping-and-pairing.md)
+- [ADR-153 · The last kick at Wattens](153-last-kick-at-wattens.md)

@@ -23,7 +23,7 @@ import {readFile,mkdir,writeFile} from 'node:fs/promises';
 import {createHash} from 'node:crypto';
 import {dirname} from 'node:path';
 import {ASR_HTTP_ASSETS} from './asr-assets.mjs';
-import {PAGE_ASSETS} from './photo-assets.mjs';
+import {COORDINATOR_ASSETS as PAGE_ASSETS} from './photo-assets.mjs';
 import {readRenditionAssets,readPreviousRenditionAsset} from './scripts/read-rendition-assets.mjs';
 const output=process.argv[2];await mkdir(output+'/asr',{recursive:true});await mkdir(output+'/fonts',{recursive:true});await mkdir(output+'/photos',{recursive:true});
 const rendition=await readRenditionAssets(new URL('./dist/',import.meta.url));

@@ -5,7 +5,7 @@ import {readPageHead,openPageEpoch,publishPageHead,readPageEpoch,deletePage,type
 import {parseShortPageLink} from './public-room-link';
 import {androidShell} from './keeper-shell';
 
-export type PageConnection={roomId:string;sourceKey:string;privateKey?:CryptoKey;viewerToken:string;hostToken?:string;manifest?:PageManifest};
+export type PageConnection={roomId:string;sourceKey:string;privateKey?:CryptoKey;viewerToken:string;deviceId?:string;keeping?:boolean;hostToken?:string;manifest?:PageManifest};
 type SavedOwner={roomId:string;sourceKey:string;privateKey:CryptoKey;manifest:PageManifest;name:string;registration?:string};
 type PendingDeletion=Pick<SavedOwner,'roomId'|'sourceKey'|'name'>&{cleanupPending:true};
 type OwnerRecord=SavedOwner|PendingDeletion;
@@ -83,7 +83,7 @@ function attachmentRoom(attachment:Attachment|undefined) {
   if(attachment.role==='owner')return attachment.roomId;
   try{
     const {hash}=new URL(attachment.invitation);
-    return parseShortPageLink(hash)?.roomId??new URLSearchParams(hash.slice(1)).get('room');
+    return parseShortPageLink(hash.replace(/^#pair=/,'#go='))?.roomId??new URLSearchParams(hash.slice(1)).get('room');
   }catch{return;}
 }
 
@@ -99,6 +99,7 @@ export async function deleteOwnerPage(roomId:string,options:PageOptions={},clean
       const saved=store.get(roomId);
       saved.onsuccess=()=>{if(saved.result)store.put(pending);};
       const settings=tx.objectStore('settings'),attachment=settings.get('startup');
+      settings.delete(keepKey(roomId));
       attachment.onsuccess=()=>{if(attachmentRoom(attachment.result)===roomId)settings.delete('startup');};
     },true);
   }
@@ -122,6 +123,7 @@ export async function openOwnerPage(roomId:string,options:PageOptions={}) {
     const get=store.get(roomId);get.onsuccess=()=>{if(get.result&&'privateKey' in get.result)store.put({...get.result,registration:epoch.registration});};
   });
   const connection:PageConnection={roomId,sourceKey:owner.sourceKey,privateKey:owner.privateKey,viewerToken:epoch.viewerToken,hostToken:epoch.hostToken,manifest};
+  if((await keptHere(roomId).catch(()=>undefined))?.sourceKey===owner.sourceKey)connection.keeping=true;
   return {connection,epoch,name:owner.name};
 }
 export async function openInvitedPage(roomId:string,sourceKey:string|null,viewerToken:string,options:PageOptions,viewerSessionKey?:string) {
@@ -129,8 +131,70 @@ export async function openInvitedPage(roomId:string,sourceKey:string|null,viewer
   const epoch=await readPageEpoch(roomId,viewerToken,options,viewerSessionKey);
   if(epoch.roomId!==roomId||epoch.viewerToken!==viewerToken||
     (sourceKey===null?await pageRoomId(epoch.sourceKey)!==roomId:epoch.sourceKey!==sourceKey))throw Error('The invitation does not match this page.');
-  return {connection:{roomId,sourceKey:epoch.sourceKey,viewerToken} as PageConnection,epoch};
+  if(epoch.deviceId!==undefined&&!/^[a-f0-9]{24}$/.test(epoch.deviceId))throw Error('Invalid paired device.');
+  const connection:PageConnection={roomId,sourceKey:epoch.sourceKey,viewerToken,...(epoch.deviceId?{deviceId:epoch.deviceId}:{})};
+  const saved=await keptHere(roomId).catch(()=>undefined);
+  if(saved&&saved.sourceKey===epoch.sourceKey&&saved.viewerToken===viewerToken&&saved.deviceId===epoch.deviceId)connection.keeping=true;
+  return {connection,epoch};
 }
 export const rememberKeeperAttachment=(attachment:Attachment)=>transaction<void>('settings','readwrite',store=>{store.put(attachment,'startup');});
 export const keeperAttachment=()=>transaction<Attachment|undefined>('settings','readonly',(store,done)=>{const get=store.get('startup');get.onsuccess=()=>done(get.result);});
 export const clearKeeperAttachment=()=>transaction<void>('settings','readwrite',store=>{store.delete('startup');});
+
+// Pins are private to this profile. An owner pin is only a pointer to the
+// existing owner record. A paired browser retains its own viewer grant.
+export type LocalRoom={roomId:string;sourceKey:string;name:string;viewerToken?:string;deviceId?:string;sessionKey?:string};
+const keepKey=(id:string)=>'kept-room/'+id;
+const validKey=(key:unknown)=>typeof key==='string'&&/^[A-Za-z0-9_-]{43}$/.test(key);
+function validRoom(value:LocalRoom|undefined):value is LocalRoom{
+  return !!value&&typeof value.roomId==='string'&&/^[A-Za-z0-9_-]{21}[AQgw]$/.test(value.roomId)&&
+    validKey(value.sourceKey)&&typeof value.name==='string'&&value.name.length<=80&&
+    (value.viewerToken===undefined||validKey(value.viewerToken))&&
+    (value.deviceId===undefined?value.sessionKey===undefined:
+     typeof value.deviceId==='string'&&/^[a-f0-9]{24}$/.test(value.deviceId)&&validKey(value.sessionKey)&&validKey(value.viewerToken));
+}
+export const keptHere=(id:string)=>transaction<LocalRoom|undefined>('settings','readonly',(store,done)=>{
+  const read=store.get(keepKey(id));read.onsuccess=()=>done(validRoom(read.result)&&read.result.roomId===id?read.result:undefined);
+});
+export const listKeptHere=()=>transaction<LocalRoom[]>('settings','readonly',(store,done)=>{
+  const read=store.getAll(IDBKeyRange.bound(keepKey(''),keepKey('\uffff')));
+  read.onsuccess=()=>done(read.result.filter(validRoom));
+});
+export function keepHere(record:LocalRoom){
+  if(!validRoom(record))throw Error('This room cannot be kept here.');
+  return transaction<void>('settings','readwrite',(store,_done,tx)=>{
+    const key=keepKey(record.roomId),old=store.get(key),owner=tx.objectStore('owners').get(record.roomId);
+    // Never replace a host with a guest, or quietly switch paired identities.
+    owner.onsuccess=()=>{
+      if(!!record.viewerToken===!!owner.result||owner.result?.cleanupPending||
+         owner.result&&owner.result.sourceKey!==record.sourceKey||
+         old.result&&(old.result.sourceKey!==record.sourceKey||old.result.deviceId!==record.deviceId||
+           old.result.sessionKey!==record.sessionKey||old.result.viewerToken!==record.viewerToken)){
+        tx.abort();return;
+      }
+      store.put(record,key);
+    };
+  },true);
+}
+// Update labels within the same transaction. A delayed title change must
+// never bring a removed room back or overwrite a replacement device key.
+export const updateKeptTitle=(page:PageConnection,name:string)=>transaction<void>('settings','readwrite',store=>{
+  const key=keepKey(page.roomId),get=store.get(key);
+  get.onsuccess=()=>{
+    const row=get.result;
+    if(!validRoom(row)||row.roomId!==page.roomId||row.sourceKey!==page.sourceKey||
+       row.deviceId!==page.deviceId||row.viewerToken!==(page.privateKey?undefined:page.viewerToken))return;
+    if(row.name!==name&&name.length<=80)store.put({...row,name},key);
+  };
+});
+export const stopKeepingHere=(roomId:string,deviceId?:string)=>transaction<void>('settings','readwrite',(store)=>{
+  const get=store.get(keepKey(roomId));
+  get.onsuccess=()=>{
+    if(get.result?.deviceId!==deviceId)return;
+    store.delete(keepKey(roomId));
+    if(deviceId){
+      const saved=store.get('startup');
+      saved.onsuccess=()=>{if(saved.result?.role==='viewer'&&attachmentRoom(saved.result)===roomId)store.delete('startup');};
+    }
+  };
+});

@@ -14,9 +14,15 @@ This is a limited pilot profile, not the fully qualified Mark 2 baseline. See [t
 
 [ADR-130](../../docs/decisions/130-the-moments-and-a-call.md) gives the live tab priority while viewers build a playback buffer. In a football room, name the match in host chat to keep goal and big-chance highlights and a summary at half-time and full-time. **Talk** in the chat panel opts in to the separate voice call. Typed chat remains available.
 
+## Keep a room at the edge
+
+Use [Keep room](../../docs/edge-room-keeping.md) in an ordinary room. Choose **Pair another device** for an independent copy, wait for **Ready** beside that device and leave it awake and connected. The owner may then close their browser. The original browser profile holds the owner key. **Remove** ends the other device’s grant.
+
+Developers can run `npm run keep:device` on an always-on computer with Chrome and the installed dependencies. Paste the one-use pairing link only at the hidden prompt. This launches a dedicated profile against the live site. See [ADR-152](../../docs/decisions/152-keeping-and-pairing.md) and the [playback test procedure](../../docs/verification/room-devices-20261218.md). Use `npm run test:devices` with Chrome and FFmpeg for the local checks.
+
 ## Current alpha homepage
 
-Open [Same End](https://www.sameend.com/) to try the [sample room](../../docs/decisions/150-first-visit.md), start a private room by name or enter an invitation. **Explore** opens the illustrated guide. A room name reveals the sharing choices. A complete invitation keeps priority over the sample. A browser may still require a gesture for sound.
+Open [Same End](https://www.sameend.com/) to try the [football sample](../../docs/decisions/153-last-kick-at-wattens.md), start a private room by name or enter an invitation. **Explore** opens the illustrated guide. A room name reveals the sharing choices. A complete invitation keeps priority over the sample. A browser may still require a gesture for sound.
 
 [Search listed rooms](https://www.sameend.com/rooms/) has its own HTML and browser entry point. It uses the anonymous public directory without opening the personalised app. [ADR-151](../../docs/decisions/151-listed-room-search.md) describes the search fields, crawler boundary and withdrawal. See the [directory contract](docs/room-directory.md) and [browser checks](../../docs/verification/listed-room-search-20261218.md).
 

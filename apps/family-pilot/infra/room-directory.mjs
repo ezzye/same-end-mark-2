@@ -29,7 +29,8 @@ import {ECDH,createHash,createHmac,createPublicKey,randomBytes,verify as verifyS
 import {CHAT_ROOM_PROFILE} from '../room-profile.mjs';
 import {standaloneRoomId} from '../room-storage-key.mjs';
 import {sanitizeDirectoryCover,validCoverRevision} from './directory-cover.mjs';
-import {admissionToken,adoptInvitations,createInvitation,invitationAccess,personalInvitation,InvitationUsedError,viewerSessionHash} from './room-invitations.mjs';
+import {RoomLinkUnavailableError,admissionToken,adoptInvitations,createInvitation,invitationAccess,personalInvitation,InvitationUsedError,viewerSessionHash} from './room-invitations.mjs';
+import {deviceActions,deviceAccess,manageDevices} from './room-devices.mjs';
 import {guestActions,makePlanInvitations,planGuestKey,readPlannedClaim} from './plan-invitations.mjs';
 const digest=s=>createHash('sha256').update(s).digest('hex');
 const text=(s,n)=>typeof s==='string'&&s.trim().length>0&&s.length<=n&&!/[\x00-\x1f\x7f]/.test(s);
@@ -160,6 +161,7 @@ const legacySession=(room,sessionHash,hash)=>{
 /** The credential's kind determines whether it can enter and which checks it must keep satisfying. */
 export function viewerAdmission(room,token,sessionHash,resume,at=Date.now()){
  if(!admissionToken(token))return;
+ if(room.pageEpoch&&deviceAccess(room,token,sessionHash,at))return 'device';
  const invitation=invitationAccess(room,token,sessionHash);
  if(invitation==='used')throw new InvitationUsedError();
  const hash=digest(token);
@@ -205,7 +207,7 @@ export function approvalNeeded(room){
  return {code:'approval-needed',error:'Ask the sharer to let you in.',room:linkedCard(room)};
 }
 
-export function makeRoomDirectory({list,read,readCoverRoom=read,readCoverBytes,mutate,mutatePageRequest,hostAuthorised,directSecret,now=Date.now,maxPeers,notes,planNotes,pushRelay,safety}){
+export function makeRoomDirectory({list,read,readCoverRoom=read,readCoverBytes,mutate,mutatePageRequest,openDevice,hostAuthorised,directSecret,now=Date.now,maxPeers,notes,planNotes,pushRelay,safety}){
  // The site owner's switch (ADR-124). With none, nothing is held off.
  const open={rooms:{},keys:{}};
  const siteState=()=>safety?safety.state():open;
@@ -422,6 +424,16 @@ export function makeRoomDirectory({list,read,readCoverRoom=read,readCoverBytes,m
     if(roomClosed(site,body.roomId))throw new RoomClosedError();
     return await resolveDirectLink(body);
    }
+   // A pin on Home outlives any one signalling epoch. Restore the epoch
+   // only for a bound device, then check its proof again inside the write.
+   if(body.action==='pair-stop'&&openDevice){
+    if(!standaloneRoomId(body.roomId)||roomClosed(site,body.roomId))throw new RoomLinkUnavailableError();
+    if(!unexpiredStarted(await read(body.roomId),now())){
+     const reply=await openDevice({action:'viewer',roomId:body.roomId,viewerToken:body.token,viewerSessionKey:body.viewerSessionKey});
+     if(reply.status===409)throw Error('Room busy. Try again.');
+     if(!reply.data?.deviceId)throw new RoomLinkUnavailableError();
+    }
+   }
    if(body.action==='cover-status'){
     if(roomClosed(site,body.roomId))throw new RoomClosedError();
     const room=await readCoverRoom(body.roomId);
@@ -435,7 +447,7 @@ export function makeRoomDirectory({list,read,readCoverRoom=read,readCoverBytes,m
     // Leaving deliberately can unlist even if the host socket already closed.
     const unlist=body.action==='listing'&&body.listed===false;
     const guestRequest=r?.profile===CHAT_ROOM_PROFILE&&(body.action==='request'||body.action==='status'||body.action==='follow-owner');
-    const mayBeAway=directAction||body.action==='cover-settings'||guestRequest||(unlist&&r?.profile===CHAT_ROOM_PROFILE);
+    const mayBeAway=directAction||body.action==='pair-stop'||body.action==='pair-revoke'||body.action==='cover-settings'||guestRequest||(unlist&&r?.profile===CHAT_ROOM_PROFILE);
     const at=now();
     if(!(guestRequest&&r.pageOffline)&&!(mayBeAway?unexpiredStarted(r,at):active(r,at)))throw Error('This room is no longer available');
     const host=!r.pageOffline&&hostAuthorised(r,body.hostToken);
@@ -447,7 +459,9 @@ export function makeRoomDirectory({list,read,readCoverRoom=read,readCoverBytes,m
     if(body.action==='cover-publish'&&heldOff(site,r))throw Error('This cover is no longer available');
     r.directoryRequests ||= [];
     const unlocked=roomUnlocked(r);
-    if(body.action==='undertakings'){
+    if(deviceActions.has(body.action)){
+     result=manageDevices(r,body,host,members(r).filter(ready),at);
+    }else if(body.action==='undertakings'){
      // The owner's statement is kept with the room, with when it was made. It is not withdrawn: the owner's other
      // settings (listing, links, sharing outside the room) turn each thing back off.
      if(!host)throw Error('Host approval required');
@@ -462,7 +476,7 @@ export function makeRoomDirectory({list,read,readCoverRoom=read,readCoverBytes,m
     }else if(body.action==='direct-create'){
      if(!unlocked||r.directDisabled===true)throw Error('Shared room links are disabled by the host');
      const sessionHash=viewerSessionHash(body.viewerSessionKey), tokenHash=admissionToken(body.token)?digest(body.token):undefined;
-     const liveMember=members(r).some(member=>member.role==='viewer'&&ready(member)&&
+     const liveMember=!deviceAccess(r,body.token,sessionHash,at)&&members(r).some(member=>member.role==='viewer'&&ready(member)&&
       (member.viewerTokenHash?member.viewerTokenHash===tokenHash&&member.sessionHash===sessionHash:
        !!sessionHash&&member.sessionHash===sessionHash));
      if(!host&&!liveMember)throw Error('Room membership required');
@@ -622,7 +636,7 @@ export function makeRoomDirectory({list,read,readCoverRoom=read,readCoverBytes,m
      }
      // Retry only the same sealed request. One invitation cannot enrol another identity.
      if(invited&&current.some(q=>q.invitationHash===invitationHash))throw Error('Request unavailable');
-     if(invitationAccess(r,token)||memberLink(r,token))throw Error('Request unavailable');
+     if(invitationAccess(r,token)||memberLink(r,token)||r.devices?.some(device=>device.hash===tokenHash))throw Error('Request unavailable');
      if(!awayGrant&&current.filter(request=>request.status==='pending').length>=REQUEST_LIMITS.pending)throw Error('This room has too many pending requests');
      if(current.filter(request=>request.status!=='declined').length>=REQUEST_LIMITS.active)
       throw Error('This room has no space for more requests. Ask the sharer to send an invitation.');

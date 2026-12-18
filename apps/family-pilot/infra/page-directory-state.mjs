@@ -7,7 +7,7 @@ export const pageFollowersKey=id=>'PAGE-FOLLOWERS#'+id;
 export const listedPageId=key=>typeof key==='string'&&key.startsWith(prefix)&&standaloneRoomId(key.slice(prefix.length))?key.slice(prefix.length):null;
 // Explicit public listing consent and separate revocable share credentials.
 // Preserve generations on withdrawal so relisting cannot revive an old link.
-const keys=['roomTitle','followQuestion','listing','directoryPerson','directoryIdentity','followersStored','listingGeneration','listedJoinHash','directJoinHash','directGeneration','directDisabled','undertakings','invites','viewerInviteSession'];
+const keys=['roomTitle','followQuestion','listing','directoryPerson','directoryIdentity','followersStored','listingGeneration','listedJoinHash','directJoinHash','directGeneration','directDisabled','undertakings','invites','viewerInviteSession','devices'];
 export function directoryState(room) {
   return Object.fromEntries(keys.filter(key=>room[key]!==undefined).map(key=>[key,room[key]]));
 }

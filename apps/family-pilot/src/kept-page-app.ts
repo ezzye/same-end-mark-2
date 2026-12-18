@@ -18,11 +18,13 @@ import {pageContentHash,type PageEntry,type PageManifest} from '../page-manifest
 import type {TimelineItem} from './room-timeline';
 import type {FeedEntry} from './room-feed';
 import type {PeerEngine} from './contracts';
+import {checkRoomCopy,type RoomCopy} from './room-copy';
 import {createLocalKeep,type LocalKeep} from './local-keep';
 
 type Options=StoryAccess & SavedShareHooks & {
   controlOrigin:string; engine:()=>PeerEngine|undefined;peers:()=>string[];ownerPeer:()=>string|undefined;copyIdentity:()=>string;send:(id:string,raw:string)=>boolean;
   forwarding:()=>boolean;storage:()=>boolean;valid:()=>boolean;render:()=>void;preserveReading?:(change:()=>void)=>void;
+  receipt?:(peer:string,copy:RoomCopy)=>void;
   automaticAsset?:(entry:PageEntry)=>boolean;
   holdBackgroundMedia?:()=>boolean;
   holdBackgroundVideo?:()=>boolean;
@@ -68,6 +70,7 @@ export function mountKeptPage(o:Options){
   let sessionId='',lastCapture='';
   const retainedChat=createKeptPageChat({read:entry=>link?.readPost(entry.id,false)??Promise.resolve(null),changed:()=>o.render()});
   let lastGuestCopyRoom='';
+  let measure:(()=>Promise<RoomCopy|undefined>)|undefined;
   let preparedHead:{page:PageConnection;hash:string;revision:number;until:number;storage:boolean}|undefined;
   const online=()=>globalThis.navigator?.onLine!==false;
   async function prepareContinuity(next:PageConnection,signal:AbortSignal){
@@ -98,6 +101,7 @@ export function mountKeptPage(o:Options){
     if(keepScreen)retainedChat.suspend();else retainedChat.reset();
     const hadComposer=!!contributions;
     controller?.abort();controller=undefined;contributions?.stop();contributions=undefined;o.asked([]);
+    measure=undefined;
     replica?.close();replica=undefined;writer=undefined;link=undefined;
     if(alarm)clearTimeout(alarm);alarm=undefined;writing=false;inFlight=undefined;writingText=false;buffer=new Map();
     journal?.close();journal=undefined;manifest=null;ctx=null;pageChanged=undefined;localLink=undefined;observedText.clear();
@@ -273,7 +277,7 @@ export function mountKeptPage(o:Options){
         const hidden=hiddenHere(e.id), kept=localKeep.kept(room,e.id);
         for(const h of refs(e)){
           (hidden?removed:visible).add(h);
-          if(persist&&kept&&!hidden)pinned.add(h);
+          if(persist&&(kept||page.keeping)&&!hidden)pinned.add(h);
         }
       }
       for(const h of visible)removed.delete(h);
@@ -355,10 +359,23 @@ export function mountKeptPage(o:Options){
         remember:m=>rememberOwnerPageManifest(page.roomId,m),groom:grooming,mediaFailed:words=>view?.say(words),published:m=>{if(!active()||manifest?.hash===m.hash)return;visible(m);void replica?.refresh().catch(report);void storage().catch(report);}});
     }
     if(!active())return;
+    const check=checkRoomCopy(store);
+    measure=async()=>{
+      const shown=manifest;
+      if(!shown||!persist)return;
+      const current=()=>active()&&manifest?.hash===shown.hash&&currentDisplay()&&
+        !!boundReplica?.isCurrentHead(shown)&&!writing&&!buffer.size;
+      const copy=await check(shown,current,hiddenHere);
+      if(!copy||!current())return;
+      if(!isOwner&&!o.forwarding())copy.paused=true;
+      if(page.deviceId&&page.keeping)boundReplica?.receipt(copy);
+      return copy;
+    };
     boundReplica=replica=createKeptPageReplica({roomId:page.roomId,sourceKey:page.sourceKey,engine,store,readHead:head,
       current:active,send:o.send,canServe:()=>active()&&(isOwner||o.forwarding()),canReceive:()=>active(),
+      receipt:isOwner?o.receipt:undefined,
       isOwnerPeer:peer=>o.ownerPeer()===peer,copyIdentity:o.copyIdentity,
-      automaticAsset:o.automaticAsset,holdBackgroundMedia:o.holdBackgroundMedia,holdBackgroundVideo:o.holdBackgroundVideo,fullReplica:()=>isOwner||(keeper&&o.forwarding()),
+      automaticAsset:o.automaticAsset,holdBackgroundMedia:o.holdBackgroundMedia,holdBackgroundVideo:o.holdBackgroundVideo,fullReplica:()=>isOwner||((keeper||!!page.keeping&&persist)&&o.forwarding()),
       keepEntry:ownChoices&&persist?entry=>localKeep.kept(room,entry.id):undefined,
       skipEntry:ownChoices?entry=>localKeep.hidden(room,entry.id):undefined,
       changed:m=>{if(m&&active()){visible(m);retainedChat.available();if(ownChoices)void storage().catch(report);}},
@@ -481,7 +498,9 @@ export function mountKeptPage(o:Options){
       !mayKeepLive(shown.id)||savedCovers(view.words(shown.id),shown.words))return false;
     heldRows.hold(shown.id,element,shown.words);return true;
   }
-  return {get replica(){return peers;},get pictureShare(){return view?.pictureShare;},offers,purgeGuest,record,share,
+  return {copyStatus:()=>measure?.(),
+    async keepChanged(){await refreshChoices?.();await replica?.refresh();},
+    get replica(){return peers;},get pictureShare(){return view?.pictureShare;},offers,purgeGuest,record,share,
     canSendContribution:(peer:string,frame:Parameters<NonNullable<typeof contributions>['canSend']>[1])=>contributions?.canSend(peer,frame)??false,
     attachmentScope:()=>contributions&&ctx&&o.valid()?ctx:undefined,
     accepts:()=>!!ctx&&!!contributions&&o.valid()&&(!!writer||!!o.ownerPeer()),

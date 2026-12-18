@@ -1,6 +1,7 @@
 // Run after npm run build. An owner and a reader in separate browser profiles; synthetic words only.
 // KEEP_SCREENSHOTS=/absolute/dir node checks/keep-longer-browser.mjs
 import {clickChatPost} from './test-nickname.mjs';
+import {freshInvitation} from './fresh-invitation-browser.mjs';
 import assert from 'node:assert/strict';
 import {isAbsolute,join} from 'node:path';
 import {chromium} from 'playwright';
@@ -31,7 +32,7 @@ try{
  assert.equal(await ownerPage.locator('#keeper-attach-controls').isVisible(),false,'a browser is not offered the app\'s own controls');
  await ownerPage.fill('#page-name','Sunday match');await ownerPage.click('#page-create');
  await ownerPage.waitForFunction(()=>document.querySelector('#invite-output')?.value.includes('#go='));
- const link=await ownerPage.inputValue('#invite-output');
+ const link=await freshInvitation(ownerPage);
  const post=async words=>{await ownerPage.fill('#chat-text',words);await clickChatPost(ownerPage);};
  const first='The first goal went in early.',second='A long quiet spell after that.',third='Late equaliser from a corner.';
  await post(first);await post(second);await post(third);
@@ -144,7 +145,7 @@ try{
    if(!localStorage.getItem('same-end.temporary-original-clips.v1'))localStorage.setItem('same-end.temporary-original-clips.v1','off');
  });
  const memoryPage=await open(memoryReader);
- await memoryPage.goto(link);
+ await memoryPage.goto(await freshInvitation(ownerPage));
  const keepOnMemory=named(row(memoryPage,second).locator('.kept-here'),'Keep');
  await keepOnMemory.waitFor();
  memoryPage.once('dialog',dialog=>{assert.match(dialog.message(),/may also save other posts, clips and audio/);void dialog.dismiss();});
@@ -187,7 +188,7 @@ try{
  await phonePage.goto(base);await phonePage.locator('button[data-view-target=entry]').first().click();
  await phonePage.locator('#lasting-pages summary').click();
  await phonePage.locator('#keeper-attach-controls').waitFor();
- await phonePage.fill('#keeper-invitation',link);await named(phonePage,'Keep this room in this app').click();
+ await phonePage.fill('#keeper-invitation',await freshInvitation(ownerPage));await named(phonePage,'Keep this room in this app').click();
  await row(phonePage,third).waitFor();
  await phonePage.waitForFunction(()=>window.shellSaid.some(message=>message.startsWith('keep:')));
  await phonePage.waitForFunction(()=>window.shellSaid.includes('keep:Sunday match'),undefined,{timeout:15000});

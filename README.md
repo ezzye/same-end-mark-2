@@ -12,7 +12,7 @@ Music in the video is [“Everybody Knows” by Ezzye](https://soundcloud.com/ez
 
 ## Try it on your own
 
-On Home, press **Play sample room**. Watch the last kick, make your call and see the replay. You can send a challenge without starting a room. The sample chat is fictional. Your replies stay in the sample.
+One kick for promotion. On [Home](https://www.sameend.com/) press **Play sample room**. Watch from behind the goal, pick **Goal** or **Save**, then see the replay. **Challenge a friend** sends just your prediction. The [match is real](apps/family-pilot/assets/sample/CREDITS.md). Sample chat is fictional and your replies stay in the sample.
 
 Use the magnifying glass to [search listed rooms](https://www.sameend.com/rooms/) by name, host or topic. Click the title for a public link or **Open room** to see your entry options. A public listing can appear in web search. Posts and private invitations stay out of the search page.
 
@@ -40,9 +40,13 @@ Same End is in alpha and is for adults aged 18 and over. Tell me what you’re w
 
 ## Keeping a room open
 
-A normal room is already saved in the browser that created it. Use **Your rooms → Return to room** in the same profile. Keep a device with a copy awake, online and connected so another invited visitor can receive the posts. A stored room link alone cannot serve them. [How saving and serving work, including a headless browser experiment](docs/edge-room-keeping.md).
+1. Choose **Keep room** by the room name. Switch on **Keep on this device** to save a copy and get a **Resume** button on Home.
+2. To close the host browser, choose **Pair another device**. Scan with your other device or open the one-use pairing link there. Press **Keep on this device**.
+3. Wait for **Ready** and the right saved count beside the new device. Leave its tab open, awake and online. Visitors with their own room links can now read the posts and play saved videos while the host is away.
 
-An optional Room Keeper can keep your room and saved posts available after you close your sharing tab, while the keeper stays online. Open **People → Keep a room for longer** in Same End for downloads. [Desktop Room Keeper](apps/room-keeper/) · [Android Room Keeper](apps/android-keeper/)
+Keep your original browser profile to manage the room. You can **Remove** a device at any time. Pairing keeps your listing choice unchanged. [How it works, including running on the same computer without a visible window](docs/edge-room-keeping.md).
+
+Optional [desktop](apps/room-keeper/) and [Android](apps/android-keeper/) keepers are also available through **People → Keep a room for longer**.
 
 ## For developers
 

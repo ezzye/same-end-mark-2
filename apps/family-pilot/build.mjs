@@ -60,7 +60,8 @@ await build({entryPoints:['src/screen-reading-engine.ts'],bundle:true,platform:'
 // A tab opened on the preceding release can turn the reader on later.
 await copyFile('dist' + OCR_RUNTIME.engine, 'dist' + LEGACY_OCR_ENGINE);
 await writeFile('dist/ocr/NOTICE.txt',(await Promise.all([['tesseract.js','LICENSE.md'],['tesseract.js-core','LICENSE'],['@tesseract.js-data/eng','README.md']].map(async([name,file])=>name+'\n\n'+await readFile(new URL(`./node_modules/${name}/${file}`,import.meta.url),'utf8')))).join('\n\n------------------------------\n\n'));
-// The public page, local server and coordinator all serve the same pinned assets.
+// The public page and local server also carry the fixed sample-room film.
+await mkdir('dist/sample', {recursive:true});
 await mkdir('dist/fonts', {recursive:true});
 await mkdir('dist/photos', {recursive:true});
 await mkdir('dist/icons', {recursive:true});

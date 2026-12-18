@@ -238,12 +238,12 @@ test('the screen is kept on only when asked, in a room, with Same End showing', 
   assert.equal(state.requests,0,'nothing is asked of the phone until the person chooses it');
   box.checked = true; box.onchange(); await new Promise(setImmediate);
   assert.equal(store.map.get('same-end.stay-awake.v1'),'on');
-  assert.equal(awake.holding(),true);
+  assert.equal(awake.holding(),true);assert.equal(awake.failed(),false);
   assert.match(status.textContent,/screen is staying on/);
   await awake.sync();
   assert.equal(state.requests,1,'one hold, however often it is checked');
   state.visible = false; await awake.sync();
-  assert.equal(awake.holding(),false); assert.equal(state.released,1);
+  assert.equal(awake.holding(),false); assert.equal(awake.failed(),false); assert.equal(state.released,1);
   state.visible = true; await awake.sync();
   assert.equal(state.requests,2,'the hold is taken again when Same End is showing again');
   state.inRoom = false; await awake.sync();
@@ -261,9 +261,9 @@ test('a released or late wake lock never leaves a reader seeing a false active s
   const first = awake.sync();
   answer(sentinel); await first;
   lost();
-  assert.equal(awake.holding(),false);
+  assert.equal(awake.holding(),false);assert.equal(awake.failed(),true);
   assert.match(status.textContent,/released/);
-  const second = awake.sync();
+  const second = awake.sync();assert.equal(awake.failed(),false);
   box.checked = false; box.onchange();
   answer(sentinel); await second;
   assert.equal(releases,1);
@@ -279,7 +279,7 @@ test('the choice is remembered, hidden where the browser cannot do it, and a ref
   assert.equal(without.row.hidden,true); assert.equal(without.box.checked,false);
   const refused = awakeParts({locks:{async request() { throw Error('NotAllowedError'); }},stored:'on'});
   await refused.awake.sync();
-  assert.equal(refused.awake.holding(),false);
+  assert.equal(refused.awake.holding(),false);assert.equal(refused.awake.failed(),true);
   assert.match(refused.status.textContent,/would not keep the screen on/);
   const box = {checked:false}, row = {hidden:false}, status = {textContent:''};
   createScreenAwake({box,row,status,inRoom:() => true,offered:false,locks:{async request() { assert.fail('not asked inside the app'); }},store:() => memory()});

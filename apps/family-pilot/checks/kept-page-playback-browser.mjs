@@ -16,6 +16,8 @@ const movie = execFileSync(process.env.PILOT_FFMPEG || 'ffmpeg', [
 
 const source = `
 import {createPageView} from './src/kept-page-view';
+import {createGridView} from './src/grid-view';
+import {TEMPLATES} from './src/grid-page';
 import {pageContentHash} from './page-manifest.mjs';
 
 const movie = Uint8Array.from(atob('${movie.toString('base64')}'), c => c.charCodeAt(0));
@@ -80,8 +82,9 @@ const readAsset = hash => {
   if (!queue) gates.set(part.id, queue = []);
   return new Promise(resolve => queue.push(success => resolve(success ? part.bytes : null)));
 };
+const grid=createGridView({list,template:{...TEMPLATES.standard,posts:entries.length}});
 const view = createPageView({
-  roomId, list, controls, owner: false, currentDisplay: () => authorised,
+  roomId, list, grid, controls, owner: false, shareAllowed:()=>true, currentDisplay: () => authorised,
   postLink: async () => '', archiveOwnWords: () => false,
   archiveSharedTarget: () => ({canScroll: () => false}),
   readPost: async id => new TextEncoder().encode(JSON.stringify({
@@ -143,8 +146,9 @@ window.fixture = {
 const bundle = await build({stdin: {contents: source, resolveDir: process.cwd(), loader: 'ts'},
   bundle: true, platform: 'browser', format: 'esm', write: false});
 const html = await readFile(new URL('../index.html', import.meta.url), 'utf8');
-const css = html.split('\n').filter(line =>
-  /^#room-timeline (?:\[data-kept-replaced\]|\.kept-story)|^\.kept-media /.test(line)).join('\n');
+assert(html.includes('*{box-sizing:border-box}'));
+const css = '*{box-sizing:border-box}\n' + html.split('\n').filter(line =>
+  /^#room-timeline\[data-grid\]|^#room-timeline (?:\[data-kept-replaced\]|\.kept-story)|^\.kept-media /.test(line)).join('\n');
 assert(css.includes('[data-kept-replaced]'));
 const server = createServer((request, response) => {
   if (request.url === '/fixture.js') {
@@ -186,6 +190,7 @@ async function scenario(name, run) {
         if (value) return value;
         await new Promise(resolve => setTimeout(resolve, 30));
       }
+      assert.deepEqual(errors, []);
       assert.fail('Native browser state did not reach: ' + expression);
     };
     await until('Boolean(window.fixture)');

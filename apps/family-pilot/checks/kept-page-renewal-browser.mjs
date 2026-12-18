@@ -174,17 +174,17 @@ try {
   const pruned = 'The guest wrote this before the owner removed it.';
   const draft = 'This draft should still be here after renewal.';
   await say(host, earlier);
-  await row(guest,earlier).first().waitFor();
+  stage = 'read owner post';await row(guest,earlier).first().waitFor();
   await say(guest, oldGuest);
-  await row(host,oldGuest).first().waitFor();
+  stage = 'read guest post';await row(host,oldGuest).first().waitFor();
   await say(guest, pruned);
-  await row(guest,pruned).first().waitFor();
+  stage = 'publish second guest post';await row(guest,pruned).first().waitFor();
   const prunable = row(host,pruned).first().locator('xpath=ancestor::li[1]');
   const manage = prunable.locator('.kept-actions');
   await manage.locator('summary').click();
   host.once('dialog', dialog => { void dialog.accept(); });
   await manage.getByRole('button',{name:'Remove',exact:true}).click();
-  await row(guest,pruned).first().waitFor({state:'hidden'});
+  stage = 'confirm removal on guest';await row(guest,pruned).first().waitFor({state:'hidden'});
   await guest.locator('#chat-text').fill(draft);
   const head = async () => {
     const response = await fetch(origin + '/api/page', {method:'POST',
@@ -203,11 +203,15 @@ try {
   const guestNext = viewerEpochs.find(epoch=>epoch.expiresAtMs>firstExpiry);
   assert.equal(hostNext.expiresAtMs, guestNext.expiresAtMs, 'Both browsers renewed into the same later transport epoch');
   await Promise.all([ready(host),ready(guest)]);
-  assert.equal(await host.locator('#invite-output').inputValue(),invitation,'The original invitation must remain byte-for-byte the same');
+  // The page identity stays the same. The owner now supplies single-use
+  // invitations while the existing guest renews with its own proof.
+  const next = new URL(await host.locator('#invite-output').inputValue());
+  assert.equal(next.origin,origin);
+  assert.ok(next.hash.startsWith('#go='+id+'.'),'The next invitation must identify the same room');
   assert.equal((await head()).roomId,id,'The signed page keeps the same room identity');
   assert.deepEqual(await captureState(host),before,'The same live native audio and video tracks remain, with no second chooser');
   await host.waitForFunction(() => window.sameEndPilotTest?.storyState().sourceAudioState === 'live');
-  report.checks.sameRoomLinkAndCapture = true;
+  report.checks.sameRoomAndCapture = true;
 
   stage = 'verify history, unchanged draft and two-way chat after rollover';
   assert(await row(guest,earlier).first().isVisible());

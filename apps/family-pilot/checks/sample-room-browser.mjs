@@ -1,14 +1,14 @@
 // Run after npm run build. All peers, verdicts, mail handlers and sharing are local fixtures.
 import assert from 'node:assert/strict';
-import {chromium,webkit} from 'playwright';
+import {chromium,webkit,firefox} from 'playwright';
 import {createControlServer} from '../server.mjs';
 const service=createControlServer({testMode:true,iceServers:[],contact:'sample@example.test'});
 let browser;
 try{
  await new Promise((ok,fail)=>service.server.once('error',fail).listen(0,'127.0.0.1',ok));
  const origin='http://127.0.0.1:'+service.server.address().port;
- browser=process.env.SAMPLE_WEBKIT?await webkit.launch({executablePath:process.env.SAMPLE_WEBKIT}):await chromium.launch({channel:'chrome'});
- const errors=[],traffic=[];
+ browser=process.env.SAMPLE_FIREFOX?await firefox.launch({executablePath:process.env.SAMPLE_FIREFOX}):process.env.SAMPLE_WEBKIT?await webkit.launch({executablePath:process.env.SAMPLE_WEBKIT}):await chromium.launch({channel:'chrome'});
+ const errors=[],traffic=[],films=[];
  const open=async(width,path='')=>{
   const page=await browser.newPage({viewport:{width,height:844},serviceWorkers:'block'});
   page.setDefaultTimeout(15000);
@@ -16,6 +16,7 @@ try{
   await page.route(/^https?:/,route=>{
    const url=new URL(route.request().url());
    if(url.origin!==origin){errors.push('unexpected origin');return route.abort()}
+   if(url.pathname.endsWith('.mp4'))films.push(url.pathname);
    if(route.request().method()!=='GET')traffic.push(url.pathname);
    return route.continue();
   });
@@ -42,18 +43,33 @@ try{
    return clear&&document.documentElement.scrollWidth<=innerWidth+1&&css.backgroundColor!=='rgba(0, 0, 0, 0)';
   }),'No overlapping text or page overflow at '+width);
  }
- await page.click('#explore');assert.equal(await page.locator('#explore-dialog article svg').count(),4);
+ await page.click('#explore');assert.equal(await page.locator('#explore-dialog article svg').count(),5);
  await page.keyboard.press('Escape');
- await page.click('#sample-open');await page.click('#sample-pause');
+ assert.deepEqual(films,[],'The film must wait for Play');
+ await page.click('#sample-open');
+ await page.waitForFunction(()=>document.getElementById('sample-film').currentTime>.1);
+ await page.click('#sample-pause');
  assert.equal(await page.getAttribute('#sample-pause','aria-label'),'Resume');
- await page.click('#sample-sound');assert.equal(await page.getAttribute('#sample-sound','aria-pressed'),'true');
+ assert.equal(await page.getAttribute('#sample-sound','aria-pressed'),'true');
+ await page.click('#sample-sound');assert.equal(await page.getAttribute('#sample-sound','aria-pressed'),'false');
+ assert.equal(await page.locator('#sample-film').evaluate(v=>v.muted),true);
  await page.click('#sample-pause');
  await page.click('#sample-react button:first-child');
  await page.fill('#sample-message','<b>private text</b>');await page.press('#sample-message','Enter');
  assert((await page.innerText('#sample-log')).includes('<b>private text</b>'));
- await page.click('#sample-out');await page.click('#sample-share');
+ await page.waitForSelector('#sample-out');
+ assert.deepEqual([...new Set(films)],['/sample/whistle-v1.mp4']);
+ assert.equal(await page.locator('#sample-film').evaluate(v=>v.ended&&v.videoWidth===960&&v.currentTime>3),true);
+ assert(!await shown('#sample-result'));
+ await page.click('#sample-out');
+ await page.waitForFunction(()=>document.getElementById('sample-score').textContent.includes('REPLAY'));
+ await page.waitForSelector('#sample-result');
+ assert.equal(await page.innerText('#sample-answer'),'Saved! Linz go up.');
+ assert.equal(await page.locator('#sample-film').evaluate(v=>v.ended&&v.currentTime>6),true);
+ assert(await shown('#sample-credit'));assert(films.includes('/sample/last-kick-v1.mp4'));
+ await page.click('#sample-share');
  const challenge=await page.evaluate(()=>window.sampleHandoff);
- assert.equal(challenge.url,'https://www.sameend.com/#call=out');
+ assert.equal(challenge.url,'https://www.sameend.com/#kick=save');
  assert(!JSON.stringify(challenge).includes('private text'));
  assert.equal(await page.evaluate(()=>window.asked),undefined);
  assert.deepEqual(traffic.filter(p=>/rooms|invitation|commentary|transcri|signal/.test(p)),[]);
@@ -63,7 +79,7 @@ try{
  await friend.click('#sample-open');await friend.waitForSelector('#sample-goal');
  assert(!await friend.isVisible('#sample-result'));
  await friend.click('#sample-goal');await friend.waitForSelector('#sample-share');
- assert.match(await friend.innerText('#sample-compare'),/You · Goal.*Friend · No goal/);
+ assert.match(await friend.innerText('#sample-compare'),/You · Goal.*Friend · Save/);
  await friend.click('#sample-start');
  assert.equal(await friend.evaluate(()=>document.activeElement.id),'entry-room-name');
  assert(!await friend.isChecked('#entry-public'));
@@ -74,6 +90,12 @@ try{
  await friend.click('#room-check-connections');assert(await friend.isVisible('#room-peer-connections'));
  await friend.click('#leave');await friend.waitForSelector('#room-feedback');
  assert.equal(await friend.getAttribute('#room-feedback','href'),'mailto:sample@example.test?subject=Same%20End%20feedback');
+ const before=films.length;
+ const legacy=await open(390,'#call=goal');await legacy.click('#sample-open');
+ assert(await legacy.isVisible('#sample-picture'));assert(!await legacy.isVisible('#sample-film'));
+ await legacy.click('#sample-out');await legacy.waitForSelector('#sample-result');
+ assert.match(await legacy.innerText('#sample-compare'),/You · No goal.*Friend · Goal/);
+ assert.equal(films.length,before);
  const direct=await open(320,'?publicRoom=invalid');
  assert(!await direct.isVisible('#sample-open'));
  assert.deepEqual(errors,[]);

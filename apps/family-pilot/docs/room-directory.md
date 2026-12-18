@@ -10,6 +10,10 @@ The title, host display name and description can match. A result links to `/room
 
 The app root keeps its static search exclusion. The public directory rechecks its data after returning to a tab and removes missing or stale results on a failed read. The [decision](../../../docs/decisions/151-listed-room-search.md) and [acceptance checks](../../../docs/verification/listed-room-search-20261218.md) cover discovery and withdrawal.
 
+## Paired devices · 18 December 2026
+
+The [device protocol](../../../docs/decisions/152-keeping-and-pairing.md) adds four private actions to the directory endpoint. Only the host can issue, list or revoke device access. A paired browser can stop its own grant. The public directory projection stays the same. No pairing tokens, device IDs, session proofs, stored counts, room posts or file names appear in a listing. A paired browser occupies a place and can serve signed content. It receives no invitation or listing powers and does not automatically follow the owner.
+
 ## Earlier shared-link policy · 13 November 2026
 
 The following records the previous policy. outward shared posts link directly to an unlisted private room. Anyone with the intentionally shared link joins immediately as an ordinary participant, without a listing, request, approval or extra sign-in. The shareable room-join capability conveys no host, administrator, source-signing or publishing authority; source consent remains necessary for media export. Playback waits for explicit Play. A host can disable shared-link admissions and explicitly enable new links; existing admitted participants can remain and resume with their own sessions. Full, ended, expired, revoked and temporarily unavailable states must be honest at the same room destination.

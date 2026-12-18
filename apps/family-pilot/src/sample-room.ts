@@ -1,7 +1,9 @@
 import {bar,bounce,drawMatch,kick,overLine,replayLength,replayTime,shotLength} from './sample-match';
 
 export type Verdict='goal'|'out';
-const verdictLabel=(answer:Verdict)=>answer==='goal'?'Goal':'No goal';
+// An older challenge always opens the illustrated penalty it was sent from.
+export const penaltyCall=(hash:string):Verdict|undefined=>hash==='#kick=goal'?'goal':hash==='#kick=save'?'out':undefined;
+export const penaltyLink=(call:Verdict)=>'https://www.sameend.com/#kick='+(call==='goal'?'goal':'save');
 export const challengeCall=(hash:string):Verdict|undefined=>hash==='#call=goal'?'goal':hash==='#call=out'?'out':undefined;
 // Never copy the current URL. It could be a room invitation, a follow receipt or a hosting key.
 export const challengeLink=(call:Verdict)=>'https://www.sameend.com/#call='+(call==='goal'?'goal':'out');
@@ -13,18 +15,22 @@ type SampleOptions={
  incoming?:Verdict;
 };
 
-/** A fictional match and scripted chat. No recorder, device identity, room, network or persistent store. */
+/** A local example with scripted chat. The only film sources are the two pinned excerpts. */
 export function mountSampleRoom(options:SampleOptions){
  const dialog=document.getElementById('sample-room') as HTMLDialogElement|null;
  if(!dialog?.showModal)return;
  const find=<T extends HTMLElement=HTMLElement>(id:string)=>document.getElementById('sample-'+id) as T;
  const canvas=find<HTMLCanvasElement>('picture'),c=canvas.getContext('2d');
+ const film=find<HTMLVideoElement>('film'),credit=find('credit'),failed=find('error');
  const log=find('log'),controls=find('controls'),decision=find('decision'),result=find('result');
  const pause=find<HTMLButtonElement>('pause'),sound=find<HTMLButtonElement>('sound'),live=find('status');
  const progress=find<HTMLProgressElement>('progress'),score=find('score'),share=find<HTMLButtonElement>('share');
  const manual=find<HTMLInputElement>('url'),shareNote=find('share-note'),title=find('title');
  const cheers=find('cheers'),react=find('react'),input=find<HTMLInputElement>('message');
- const incoming=()=>options.incoming??(!location.search?challengeCall(location.hash):undefined);
+ const legacy=()=>!location.search?challengeCall(location.hash):undefined;
+ const incoming=()=>options.incoming??legacy()??(!location.search?penaltyCall(location.hash):undefined);
+ let recorded=true,request=0,muted=false,reaction=0;
+ const verdictLabel=(answer:Verdict)=>answer==='goal'?'Goal':recorded?'Save':'No goal';
  let phase:Stage='shot',call:Verdict|undefined,other:Verdict|undefined;
  let frame=0,t=0,last=0,paused=false,audio:AudioContext|undefined,bed:GainNode|undefined;
  let active=0,posted=0,lastDraw=-1;
@@ -56,6 +62,48 @@ export function mountSampleRoom(options:SampleOptions){
   e.preventDefault();
   const value=input.value.trim();if(value){add('You',value);input.value=''}
  });
+ // Two separate clips prevent a late pause or a stalled tab from revealing the kick before the call.
+ const matchScore='WATTENS  3 – 4  LINZ   ·   PENS';
+ const opening=[[.12,'Jo','Save this and we’re up.'],[1.8,'Leon','Can’t watch 🙈']] as const;
+ const reactions=[[1.09,'Leon','It’s coming back!'],[2.36,'Jo','HE’S GOT IT! 🧤'],[4.44,'Leon','Look how fast he gets up 😮']] as const;
+ function volumeButton(){
+  sound.setAttribute('aria-pressed',String(!muted));sound.setAttribute('aria-label',muted?'Turn sound on':'Mute sound');
+ }
+ function filmTime(){
+  if(!recorded||!dialog?.open||phase==='vote'||phase==='result')return;
+  const at=film.currentTime||0;
+  progress.value=film.duration?Math.min(1,at/film.duration):0;
+  if(phase==='shot'){
+   while(posted<opening.length&&opening[posted][0]<=at){const [,who,words]=opening[posted++];add(who,words);}
+  }else{
+   const label=at>=2.6?'REPLAY   ·   ½ SPEED':matchScore;
+   if(score.textContent!==label)score.textContent=label;
+   while(reaction<reactions.length&&reactions[reaction][0]<=at){const [,who,words]=reactions[reaction++];add(who,words);}
+  }
+ }
+ function failedFilm(){
+  if(!recorded||!dialog?.open||!film.hasAttribute('src'))return;
+  paused=true;updatePause();failed.hidden=false;controls.hidden=true;
+ }
+ function startFilm(){
+  const id=++request;
+  paused=false;updatePause();
+  void film.play().catch(error=>{
+   if(request!==id||!dialog?.open||paused)return;
+   if(error.name==='NotAllowedError'&&!muted){muted=true;film.muted=true;volumeButton();startFilm();return;}
+   if(error.name==='NotAllowedError'){paused=true;updatePause();return;}
+   failedFilm();
+  });
+ }
+ film.addEventListener('timeupdate',filmTime);
+ film.addEventListener('error',failedFilm);
+ film.addEventListener('ended',()=>{
+  if(!dialog?.open||!recorded||!film.ended)return;
+  filmTime();paused=true;
+  if(phase==='shot')show('vote');
+  else if(phase==='replay')show('result');
+ });
+ find('retry').onclick=()=>play(phase==='replay');
  // A soft, synthesised crowd and short impact sounds. Start only on explicit request.
  function hush(){
   const old=audio;audio=undefined;bed=undefined;
@@ -73,6 +121,7 @@ export function mountSampleRoom(options:SampleOptions){
   osc.connect(g).connect(ctx.destination);osc.start();osc.stop(ctx.currentTime+.24);
  }
  sound.onclick=()=>{
+  if(recorded){muted=!muted;film.muted=muted;volumeButton();return;}
   if(audio){hush();return}
   try{
    const ctx=audio=new AudioContext(),noise=ctx.createBuffer(1,ctx.sampleRate*2,ctx.sampleRate),data=noise.getChannelData(0);
@@ -105,22 +154,28 @@ export function mountSampleRoom(options:SampleOptions){
   phase=next;dialog!.dataset.phase=next;
   controls.hidden=next!=='shot'&&next!=='replay';
   decision.hidden=next!=='vote';result.hidden=next!=='result';
-  score.textContent=next==='shot'||next==='vote'?'RED  1 – 1  SKY   90+3′':next==='result'?'RED  2 – 1  SKY   FT':'GOAL LINE  ·  SLOW MOTION';
+  score.textContent=recorded?(next==='result'?'LINZ WIN   ·   4 – 3 ON PENS':matchScore):next==='shot'||next==='vote'?'RED  1 – 1  SKY   90+3′':next==='result'?'RED  2 – 1  SKY   FT':'GOAL LINE  ·  SLOW MOTION';
   if(next==='vote'){
-   live.textContent='The shot hits the crossbar, bounces down and comes back out. Was it in?';
+   live.textContent=recorded?'Hobel steps up. Goal or save?':'The shot hits the crossbar, bounces down and comes back out. Was it in?';
    paused=true;volume();
    if(keepFocus) find('goal').focus({preventScroll:true});
   }else if(next==='result'){
-   const verdict=overLine(bounce)?'Goal':'No goal';
-   find('answer').textContent=verdict+'!';
+   const verdict=recorded?'Save':overLine(bounce)?'Goal':'No goal';
+   find('answer').textContent=recorded?'Saved! Linz go up.':verdict+'!';
    const comparison=[call?'You · '+verdictLabel(call):'',other?'Friend · '+verdictLabel(other):''].filter(Boolean).join('     /     ');
    find('compare').textContent=comparison;share.hidden=!call;
+   if(recorded){
+    live.textContent='Wimleitner stops the shot, jumps up and catches the rebound. Linz win promotion. '+comparison;
+    credit.hidden=false;
+    if(keepFocus)find('again').focus({preventScroll:true});
+    return;
+   }
    live.textContent=verdict+'. The whole ball crossed the line. '+comparison;
    if(!log.lastElementChild?.textContent?.endsWith('Every inch of it! ⚽'))add('Jo','Every inch of it! ⚽');
    hush();
    if(keepFocus)find('again').focus({preventScroll:true});
   }else{
-   live.textContent=next==='shot'?'Penalty in stoppage time. Reds one, Sky one.':'Slow motion from the goal line.';
+   live.textContent=recorded?(next==='shot'?'The crowd whistles. One save takes Linz up.':'The penalty, then a replay at half speed.'):next==='shot'?'Penalty in stoppage time. Reds one, Sky one.':'Slow motion from the goal line.';
    if(keepFocus)pause.focus({preventScroll:true});
   }
  }
@@ -141,9 +196,22 @@ export function mountSampleRoom(options:SampleOptions){
   cancelAnimationFrame(frame);t=0;last=performance.now();paused=false;
   if(!replay){call=undefined;posted=0;log.replaceChildren();input.value=''}
   shareNote.textContent='';manual.hidden=true;
-  show(replay?'replay':'shot');updatePause();render();frame=requestAnimationFrame(tick);
+  show(replay?'replay':'shot');failed.hidden=credit.hidden=true;
+  if(recorded){
+   if(!replay)reaction=0;
+   progress.value=0;
+   film.muted=muted;volumeButton();
+   film.src=replay?film.dataset.kick||'/sample/last-kick-v1.mp4':film.dataset.whistle||'/sample/whistle-v1.mp4';
+   startFilm();return;
+  }
+  updatePause();render();frame=requestAnimationFrame(tick);
  }
  function toggle(){
+  if(recorded){
+   if(phase!=='shot'&&phase!=='replay')return;
+   if(paused)startFilm();else{request++;film.pause();paused=true;updatePause();}
+   return;
+  }
   cancelAnimationFrame(frame);paused=!paused;updatePause();
   if(!paused){last=performance.now();frame=requestAnimationFrame(tick)}
  }
@@ -156,7 +224,7 @@ export function mountSampleRoom(options:SampleOptions){
  find('restart').onclick=()=>play(false);
  share.onclick=async()=>{
   if(!call)return;
-  const id=active,url=challengeLink(call);
+  const id=active,url=recorded?penaltyLink(call):challengeLink(call);
   manual.hidden=true;shareNote.textContent='';
   if(options.shareFile){
    const note=await options.shareFile(call);
@@ -164,7 +232,7 @@ export function mountSampleRoom(options:SampleOptions){
    return;
   }
   if(navigator.share)try{
-   await navigator.share({title:'Was it in?',text:'I’ve made my call. What’s yours?',url});
+   await navigator.share({title:recorded?'Goal or save?':'Was it in?',text:'I’ve made my call. What’s yours?',url});
    return;
   }catch(error){if((error as Error)?.name==='AbortError')return}
   if(id!==active)return;
@@ -172,7 +240,9 @@ export function mountSampleRoom(options:SampleOptions){
   catch{if(id===active){manual.value=url;manual.hidden=false;manual.select();shareNote.textContent='Copy the challenge link.'}}
  };
  function close(){
-  active++;cancelAnimationFrame(frame);hush();
+  active++;request++;cancelAnimationFrame(frame);hush();
+  if(film.hasAttribute('src')){film.pause();film.removeAttribute('src');film.load();}
+  paused=true;
   input.value='';manual.value='';log.replaceChildren();cheers.replaceChildren();
  }
  dialog.addEventListener('close',close);
@@ -180,7 +250,15 @@ export function mountSampleRoom(options:SampleOptions){
  find('start').onclick=()=>{dialog.close();options.start()};
  const opener=find<HTMLButtonElement>('open');
  function updateCard(){
-  const challenge=incoming();
+  const challenge=incoming(),illustration=!!legacy();
+  if(dialog?.open&&recorded===illustration)dialog.close();
+  opener.toggleAttribute('data-film',!illustration);
+  opener.setAttribute('aria-label','Play sample room. '+(illustration?'Was it in?':'Goal or save?'));
+  opener.querySelector('.sample-hook')!.firstChild!.nodeValue=illustration?'Was it in':'Goal or save';
+  opener.querySelector('.sample-more')!.textContent=illustration?'90+3′   RED  1 – 1  SKY':'Wattens v Linz  ·  Penalties';
+  const comments=opener.querySelectorAll('.sample-poster>span');
+  comments[0].lastChild!.nodeValue=illustration?' Last kick…':' Save this and we’re up.';
+  comments[1].lastChild!.nodeValue=illustration?' Come on Reds! 🔴':' Can’t watch 🙈';
   find('kicker').textContent=challenge?'A friend’s call · Sample room':'Sample room';
   const hasRoute=!!location.search||!!location.hash&&!challenge;
   find('card').hidden=hasRoute;
@@ -192,7 +270,11 @@ export function mountSampleRoom(options:SampleOptions){
  window.addEventListener('pagehide',()=>{if(dialog.open)dialog.close();close()});
  opener.onclick=()=>{
   if(dialog.open)return;
-  other=incoming();active++;dialog.showModal();dialog.scrollTop=0;
+  recorded=!legacy();other=incoming();active++;dialog.showModal();dialog.scrollTop=0;
+  canvas.hidden=recorded;film.hidden=!recorded;
+  title.textContent=recorded?'One save from promotion':'Was it in?';
+  find('out').textContent=recorded?'Save':'No goal';
+  find('angle').textContent=recorded?'Just show me':'See the replay';
   title.focus({preventScroll:true});play(false);
  };
  return {

@@ -7,6 +7,8 @@
     "postinstall": "node scripts/patch-mediabunny.mjs",
     "build": "node build.mjs",
     "start": "node server.mjs",
+    "keep:device": "node scripts/keep-device.mjs",
+    "test:devices": "node checks/room-device-choice-browser.mjs && node checks/room-devices-browser.mjs && node checks/room-devices-browser.mjs --headless-device",
     "check": "tsc --noEmit",
     "test": "node --test --test-concurrency=4 --test-timeout=60000 --test-reporter=spec \"checks/**/*.test.mjs\"",
     "test:directory": "node --test checks/manifest-discovery.test.mjs checks/holder-directory.test.mjs checks/public-room-link.test.mjs checks/room-directory.test.mjs checks/aws-control.test.mjs",
@@ -64,7 +66,8 @@
     "tesseract.js": "6.0.1",
     "tesseract.js-core": "6.1.2",
     "twitter-text": "3.1.0",
-    "ws": "8.22.1"
+    "uqr": "0.1.3",
+    "ws": "8.23.3"
   },
   "devDependencies": {
     "@types/node": "24.10.1",

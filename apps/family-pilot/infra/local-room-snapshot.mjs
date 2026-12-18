@@ -1,3 +1,4 @@
+import {validDevices} from './room-devices.mjs';
 import {openSync, readSync, closeSync, writeFileSync, renameSync, unlinkSync} from 'node:fs';
 import {isAbsolute} from 'node:path';
 import {randomBytes, createHmac, timingSafeEqual} from 'node:crypto';
@@ -5,7 +6,7 @@ import {randomBytes, createHmac, timingSafeEqual} from 'node:crypto';
 // One operator process owns this private metadata file. It never contains media or sockets.
 const MAX_BYTES = 16 * 1024 * 1024;
 const FIELDS = ['roomId', 'sourceKey', 'profile', 'expiresAtMs', 'pendingUntil', 'started',
- 'pageEpoch', 'followQuestion', 'listing', 'directoryIdentity', 'listingGeneration', 'listedJoinHash', 'directoryRequests', 'directJoinHash', 'legacyDirectJoinHash', 'directGeneration', 'directDisabled', 'undertakings', 'followers', 'invites', 'viewerInviteSession',
+ 'pageEpoch', 'followQuestion', 'listing', 'directoryIdentity', 'listingGeneration', 'listedJoinHash', 'directoryRequests', 'directJoinHash', 'legacyDirectJoinHash', 'directGeneration', 'directDisabled', 'undertakings', 'followers', 'devices', 'invites', 'viewerInviteSession',
  'admittedViewerSessions', 'lastHostId', 'sharing', 'publisherRegistry', 'publisherPostIndex', 'memberBindings'];
 const KEYS = new Set([...FIELDS, 'hostHash', 'viewerHash']);
 const hex = value => typeof value === 'string' && /^[a-f0-9]{64}$/.test(value);
@@ -35,6 +36,7 @@ function validRoom(room) {
  if (room.followQuestion !== undefined && (typeof room.followQuestion !== 'string' || room.followQuestion.length > 200 || /[\x00-\x1f\x7f]/.test(room.followQuestion))) return false;
  if (room.listing !== undefined && !object(room.listing)) return false;
  if (room.viewerInviteSession !== undefined && !(hex(room.viewerInviteSession) || room.viewerInviteSession === 'spent')) return false;
+ if (room.devices !== undefined && (!room.pageEpoch || !validDevices(room.devices))) return false;
  if (room.invites !== undefined && (!Array.isArray(room.invites) || room.invites.length > 200 || room.invites.some(invite => !object(invite) || !hex(invite.hash)
   || (invite.session !== undefined && !(hex(invite.session) || invite.session === 'spent')) || (invite.plan !== undefined && !hex(invite.plan))
   || (invite.untilMs !== undefined && (!hex(invite.plan) || !integer(invite.untilMs))) || (invite.post !== undefined && invite.post !== true) || Object.keys(invite).some(key => !['hash','session','plan','untilMs','post'].includes(key))))) return false;

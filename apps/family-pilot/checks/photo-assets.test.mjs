@@ -6,7 +6,7 @@ import {createHash} from 'node:crypto';
 import {makeAdapter} from '../infra/aws-control.mjs';
 import {createControlServer} from '../server.mjs';
 import {FONT_ASSETS} from '../font-assets.mjs';
-import {APP_ASSETS,PHOTO_ASSETS,PAGE_ASSETS} from '../photo-assets.mjs';
+import {APP_ASSETS,PHOTO_ASSETS,PAGE_ASSETS,SAMPLE_ASSETS} from '../photo-assets.mjs';
 const domain='example.lambda-url.eu-west-1.on.aws';
 const source=path=>readFile(new URL('../assets'+path,import.meta.url));
 function adapter(reader){const run=makeAdapter({store:{get:async()=>null,transact:async()=>true},post:async()=>{},disconnect:async()=>{},secret:'S'.repeat(43),signalUrl:'wss://example.execute-api.eu-west-1.amazonaws.com/pilot',readAsset:async()=>'',...(reader?{readFontAsset:async path=>reader(path)}:{})});return {get:path=>run({rawPath:path,requestContext:{domainName:domain,http:{method:'GET'}},headers:{}})}}
@@ -25,8 +25,8 @@ test('every pinned photo matches its source, is credited and stays a bounded dow
  assert(phone<=200*1024,'phone-sized photos together stay under 200 KiB');
 });
 
-test('page assets are the fonts, photos, site icon and the installable app',()=>{
- assert.deepEqual(Object.keys(PAGE_ASSETS).sort(),[...Object.keys(FONT_ASSETS),...Object.keys(PHOTO_ASSETS),...Object.keys(APP_ASSETS),'/favicon.ico'].sort());
+test('page assets are fonts, photos, the fixed sample, the site icon and the installable app',()=>{
+ assert.deepEqual(Object.keys(PAGE_ASSETS).sort(),[...Object.keys(FONT_ASSETS),...Object.keys(PHOTO_ASSETS),...Object.keys(APP_ASSETS),...Object.keys(SAMPLE_ASSETS),'/favicon.ico'].sort());
  assert.deepEqual(Object.keys(APP_ASSETS),['/app.webmanifest','/icons/app-180.png','/icons/app-192.png','/icons/app-512.png','/notify/sw.js']);
 });
 test('the installable app names icons that exist and the page links to it',async()=>{
@@ -73,4 +73,15 @@ test('local server serves the built photos with their pinned size and type',asyn
   assert.equal(Buffer.from(await response.arrayBuffer()).length,asset.bytes);
  }
  assert.equal((await fetch(base+'/photos/not-pinned.webp')).status,404);
+});
+
+test('sample footage has pinned bytes and cannot be served by the coordinator',async()=>{
+ const gateway=adapter(()=>{throw Error('No sample at the coordinator');});
+ assert.deepEqual(Object.keys(SAMPLE_ASSETS),['/sample/wattens-v1.jpg','/sample/whistle-v1.mp4','/sample/last-kick-v1.mp4']);
+ for(const [path,pin] of Object.entries(SAMPLE_ASSETS)){
+  const bytes=await source(path);
+  assert.equal(bytes.length,pin.bytes);
+  assert.equal(createHash('sha256').update(bytes).digest('hex'),pin.sha256);
+  assert.equal((await gateway.get(path)).statusCode,404);
+ }
 });
