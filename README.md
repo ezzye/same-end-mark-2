@@ -2,7 +2,7 @@
 
 Same End is an open-source, peer-to-peer app for watching together. Share a video browser tab live, chat with friends while you watch, and come back later to clips someone kept. Everyone joins in their browser, and the devices in the room share the picture, sound and posts.
 
-**[Try Same End](https://www.sameend.com/)** · [Read the illustrated guide](https://www.sameend.com/guide/) · [Build from source](BUILD.md)
+**[Try Same End](https://www.sameend.com/)** · [Search listed rooms](https://www.sameend.com/rooms/) · [Read the illustrated guide](https://www.sameend.com/guide/) · [Build from source](BUILD.md)
 
 ## Watch the introduction
 
@@ -10,9 +10,15 @@ Same End is an open-source, peer-to-peer app for watching together. Share a vide
 
 Music in the video is [“Everybody Knows” by Ezzye](https://soundcloud.com/ezzye-1/everybody-knows).
 
+## Try it on your own
+
+On Home, press **Play sample room**. Watch the last kick, make your call and see the replay. You can send a challenge without starting a room. The sample chat is fictional. Your replies stay in the sample.
+
+Use the magnifying glass to [search listed rooms](https://www.sameend.com/rooms/) by name, host or topic. Click the title for a public link or **Open room** to see your entry options. A public listing can appear in web search. Posts and private invitations stay out of the search page.
+
 ## Try it with a friend
 
-1. Start a private room. Type a name or social handle in **Who is this invitation for?** if you want a label. Use **Copy room link** or **Share room** once per person. Send each link privately.
+1. Enter a room name and choose **Start a room**. Type a name or social handle in **Invite someone** if you want a label. Use **Copy room link** or **Share room** once per person. Send each link privately.
 2. On your computer, share the browser tab with the video you want to watch.
 3. Your friend can join and chat from a browser on a phone or computer.
 
@@ -20,17 +26,21 @@ To arrange a room in advance, pick a nickname under **People**, then open **Home
 
 ### Who will see my next room?
 
+New rooms start private. To list one, open **Hosting settings**, confirm the rights undertaking and select **List publicly on Home and in web search**. The public title, host display name and description become searchable. Under **Room settings → Room access**, **Unlist room** withdraws it from Same End search on the next refresh. Search engines may keep earlier results until they revisit the page. [How search works](docs/decisions/151-listed-room-search.md)
+
 The first browser to use a personal room or calendar invitation can come back and becomes a follower when both browsers finish saving the follow. You can then see each other under **People**. Followers can find your later rooms even when you leave them off Home. Keep using the same browser profile.
 
 **Check the recipient before sending.** Your label stays in your browser. It cannot verify who opens the link. If someone forwards an unused invitation, the first person to use it can become your follower. Avoid group chats and public posts. Removing a follower changes future access when the update reaches each room. An already open connection and a separately issued invitation can still work.
 
 For someone you know through social media, set **Your question for new followers** in Room settings. For example, ask “Which Bluesky handle should I message?” Check their answer with them directly, then choose **Accept**, **Ignore** or **Block** under People. Anyone who sees the room card can read the question. The service can read answers, so avoid sensitive details. A card or member link still requires approval. A host’s shared post gives one browser entry to that room only. [How invitations and follow requests work](docs/decisions/142-personal-invitations.md).
 
-When configured, the [Bunny helper](docs/decisions/141-public-bunny-test.md) can temporarily store a limited share of live video and sound. In a listed room, start sharing and wait for a guest to connect. **Test Bunny** requests one fragment. The host can check what was sent and guests can see what their players buffered. Anyone with a fragment address can fetch that fragment while it remains available.
+When configured, the [Bunny helper](docs/decisions/141-public-bunny-test.md) can temporarily store a limited share of live video and sound. In a listed room, start sharing and wait for a guest to connect. Under **Connection and transfers**, **Test Bunny** requests one fragment. The host can check what was sent and guests can see what their players buffered. Anyone with a fragment address can fetch that fragment while it remains available.
 
 Same End is in alpha and is for adults aged 18 and over. Tell me what you’re watching, what worked and what could be better. [Share feedback](https://github.com/ezzye/same-end-mark-2/issues/new).
 
 ## Keeping a room open
+
+A normal room is already saved in the browser that created it. Use **Your rooms → Return to room** in the same profile. Keep a device with a copy awake, online and connected so another invited visitor can receive the posts. A stored room link alone cannot serve them. [How saving and serving work, including a headless browser experiment](docs/edge-room-keeping.md).
 
 An optional Room Keeper can keep your room and saved posts available after you close your sharing tab, while the keeper stays online. Open **People → Keep a room for longer** in Same End for downloads. [Desktop Room Keeper](apps/room-keeper/) · [Android Room Keeper](apps/android-keeper/)
 

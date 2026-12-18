@@ -26,6 +26,7 @@ import {createRoomIceConfig,currentIceServers} from './ice-config';
 import {createManifestDiscovery} from './manifest-discovery';
 import {clipStartupMode,type ClipStartupMode} from './clip-startup-mode';
 
+import {mountSampleRoom} from './sample-room';
 import {createUnifiedEntry} from './unified-entry';
 import {createRoomShellView} from './room-shell-view';
 import {updateMountedWatchStatus} from './social-player-status';
@@ -3171,9 +3172,8 @@ function renderRoomProgramme(){
  field.hidden=role!=='host'||roomProfile!==CHAT_ROOM_PROFILE;
  if(field.hidden){field.textContent='';return;}
  const subject=programmeListing.active();
- // A series without an episode only lists the regular cast; the episode brings the guest characters (ADR-110).
- const episodeHint=subject?.peopleContext==='series cast'?' · Add the episode in chat, e.g. “'+subject.title+' S3 E9”, so names come out right.':'';
- const label=subject?'Watching '+[subject.title,subject.episode,subject.date?.length===4?subject.date:undefined,subject.competition].filter(Boolean).join(' · ')+episodeHint:programmeListing.heardFootball()?'Sounds like football. Say who is playing in chat, e.g. “Spain v England”, so names come out right.':programmeListing.profile()==='football'?'Football match recognised from the room title. Name the teams in chat to add programme details.':'What’s on? Try “We’re watching Spain v England” in chat.';
+ const label=subject?[subject.title,subject.episode,subject.date?.length===4?subject.date:undefined,subject.competition].filter(Boolean).join(' · '):'';
+ field.hidden=!label;
  if(field.textContent!==label)field.textContent=label;
  field.dataset.enriched=String(programmeListing.enriched());
 }
@@ -3406,7 +3406,7 @@ function startStreamWatching(){
  if(viewer.enabled)viewer.observe();else viewer.start('highlights');
  refreshAutomaticAnchoring();traceFollowing('watch-start');
 
- if(!allClips().length)streamStatus('Posts appear below. Choose Play when a video or audio post is ready.');
+ if(!allClips().length)streamStatus('');
  renderStreamControls();
 }
 function clearClipPlayer(){stopWatching()}
@@ -3991,6 +3991,11 @@ function showListingChoices() {
   if(listing){listing.disabled=undertakings&&!undertakingGiven(section);if(listing.disabled)listing.checked=false}
  }
  if(!role){setExportConsent(!undertakings||undertakingGiven('entry'));document.body?.classList?.toggle?.('room-private',!roomSharingAllowed())}
+ const badge=document.getElementById('access-badge');
+ if(badge){
+  badge.hidden=!undertakings;
+  badge.textContent=entryListing?.checked?'Listed':undertakingGiven('entry')?'Unlisted':'Private';
+ }
  const entryCover = document.getElementById('entry-cover-setting');
  const entryJoin = document.getElementById('entry-join');
  const pageJoin = document.getElementById('page-join');
@@ -4090,6 +4095,14 @@ function sampleDeliveryHealth(){
  $('delivery-suggestion').classList.toggle('hidden',health.state!=='Low and shrinking buffer');
 }
 const unifiedEntry=createUnifiedEntry();
+const sampleRoom=mountSampleRoom({start(){
+ if(role||uiBusy)return;
+ unifiedEntry.start();
+ const input=$<HTMLInputElement>('entry-room-name');
+ input.focus({preventScroll:true});
+ input.scrollIntoView({block:'center'});
+}});
+
 const appTabs = createAppTabs({
  nav: $('se-tabs'), status: $('se-tabs-status'), badge: $('people-waiting'),
  home: $<HTMLDialogElement>('room-home-dialog'), people: $<HTMLDialogElement>('people-dialog'),
@@ -4144,7 +4157,7 @@ function display(){
 function clearClipRoomWait(){
  if(roomProfile!==CHAT_ROOM_PROFILE||viewer.suspended||ws?.readyState!==WebSocket.OPEN)return;
  if($('watch-status')?.textContent===CLIP_ROOM_WAIT&&$('stream-status')?.textContent===CLIP_ROOM_WAIT)
-  streamStatus('Reconnected. Choose a post to play.');
+  streamStatus('Reconnected.');
 }
 function showSession(){
  directorScroll.write(writeSession);
@@ -4154,7 +4167,7 @@ function writeSession(){
  if(!role)return;
  $('home-ended-notice').hidden=true;
  renderRoomProgramme();
- unifiedEntry.room();
+ sampleRoom?.leave();unifiedEntry.room();
  roomShell.enter(role,roomProfile===CHAT_ROOM_PROFILE);
  clearClipRoomWait();
  $('room-live-waiting').hidden=role!=='viewer'||roomProfile!==CHAT_ROOM_PROFILE;
@@ -4857,7 +4870,7 @@ function startLastingPageRenewal(page:PageConnection){
   }
   if(owner)offerHostInvitation(invitation,false);
   else lastInvitation=invitation;
-  roomShell.hostRecovery(null);streamStatus('Connected to the page.');
+  roomShell.hostRecovery(null);streamStatus('');
  };
  void retryPageRenewal(renew,current,renewal.signal,()=>streamStatus('Waiting for the page connection. Retrying automatically…'))
   .catch(async error=>{if(!current())return;await leave(false,false);failure(error)})
@@ -4878,7 +4891,7 @@ async function enterOwnerPage(id:string,listing?:NewListing){
   if(signal.aborted||session!==expected)throw new DOMException('Page entry cancelled','AbortError');
   offerHostInvitation(privatePageLink(location.origin,id,sourceKey,epoch.viewerToken),!!listing);hideOwnerReturn();
   if(keeperShell())await rememberKeeperAttachment({role:'owner',roomId:id});
-  streamStatus('Your page is open. Share its private invitation to bring someone in.');
+  streamStatus('');
   return lastInvitation;
  }catch(error){if(session===expected)await leave();throw error;}
 }
@@ -4925,7 +4938,7 @@ async function startChatRoom(name:string,listing:NewListing){
   offerHostInvitation(invite.href,true);hideOwnerReturn();
   $<HTMLInputElement>('clip-pictures-auto').checked=true;setAutomaticPictures(true);
   if($<HTMLInputElement>('stream-video-auto').checked)startStreamWatching();
-  streamStatus('Your room is open. Share the room link to invite friends.');
+  streamStatus('');
   return {inviteUrl:lastInvitation};
  }catch(error){if(generation===session)await leave();throw error}
 }
@@ -5644,6 +5657,8 @@ const refreshPageHome=pageHome({
 function updateWelcomeControls(){
  showKeeperRelease(document.getElementById('keeper-download'),keeperRelease,{desktop:keeperShell()&&!androidShell(),android:androidShellVersion()});
  const canHost=!!config&&(config.testMode||config.publicCreation===true||(parsePublicRoomRoute(location.search||'',location.hash).kind==='none'&&!!new URLSearchParams(location.hash.slice(1)).get('host')));
+ sampleRoom?.hosting(canHost);
+ sampleRoom?.refresh();
  void refreshPageHome(config?.persistentPages===1,canHost,!role&&!location.search&&!parseInvitationLink(location.hash)&&!isCompleteInvitation(location.hash)&&!parseDirectRoomLink(location.hash));
  $('host-start-controls').classList.remove('hidden');
  $<HTMLButtonElement>('share-create').disabled=uiBusy||!canHost||!possibleSources().length;$<HTMLButtonElement>('share-create').hidden=!possibleSources().length;
@@ -6045,7 +6060,7 @@ const screenAwake=createScreenAwake({box:$<HTMLInputElement>('stay-awake'),row:$
  inRoom:()=>!!currentPageConnection(),offered:!androidShell()});
 onPageConnection(page=>{updateAndroidKeeping();void screenAwake.sync();if(page){homePlans.redraw();admitPlanGuests()}});
 globalThis.addEventListener?.('same-end-shell-stop',()=>{void leave().catch(failure)});
-const sitePages=createSitePages({pages:{about:$<HTMLDialogElement>('about-dialog'),rules:$<HTMLDialogElement>('rules-dialog'),apps:$<HTMLDialogElement>('apps-dialog')},openOwner:()=>ownerPage.open(),
+const sitePages=createSitePages({pages:{explore:$<HTMLDialogElement>('explore-dialog'),about:$<HTMLDialogElement>('about-dialog'),rules:$<HTMLDialogElement>('rules-dialog'),apps:$<HTMLDialogElement>('apps-dialog')},openOwner:()=>ownerPage.open(),
  ownerLink:$('owner-open'),reportRoom:$<HTMLButtonElement>('report-room'),
  inRoom:()=>role&&roomId?{roomId,title:$('unified-room-name')?.textContent?.trim()||''}:undefined,report:room=>reporter.open({kind:'room',...room})});
 const postReports=reportPosts($('room-timeline'),post=>reporter.open({kind:'post',post,...(roomId?{roomId}:{}),title:$('unified-room-name')?.textContent?.trim()||''}),()=>!!role&&config?.report===1);
@@ -6140,7 +6155,7 @@ const startupConfig=createStartupConfig<Config>({
   const guidance=$('startup-guidance'), retry=$<HTMLButtonElement>('startup-retry');
   guidance.classList.toggle('hidden',state==='ready');
   retry.hidden=state!=='failed'&&state!=='invalid';
-  if(state==='loading')guidance.textContent='Preparing the app.';
+  if(state==='loading')guidance.textContent='Opening Same End…';
   if(state==='retrying')guidance.textContent='Having trouble connecting. Trying again…';
   if(state==='failed')guidance.textContent='Could not connect to the room service. Check your connection and try again, or try another device.';
   if(state==='invalid')guidance.textContent='The room service could not be prepared. Try again, or contact the room organiser.';

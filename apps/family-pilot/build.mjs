@@ -30,6 +30,10 @@ await build({
   banner:{js:notices.join('\n')},
 });
 
+// A separately fingerprinted entry point keeps private room and account logic off public search.
+await build({entryPoints:['src/room-search.ts'],bundle:true,platform:'browser',format:'iife',
+ outfile:'dist/room-search.js',target:['chrome120','safari17'],sourcemap:false});
+
 // Development builds may omit the model. The app prepares it after selected-tab
 // sharing; release packaging separately requires every pinned model part.
 await mkdir('dist/asr', {recursive:true});
@@ -78,13 +82,13 @@ if (model) {
   for (const part of ASR_MODEL.parts) { await writeFile('dist'+part.path,model.subarray(offset,offset+part.bytes)); offset+=part.bytes; }
 }
 
-const publicPaths = ['/app.js', renditionPath, ...Object.keys(PAGE_ASSETS),
+const publicPaths = ['/app.js', '/room-search.js', renditionPath, ...Object.keys(PAGE_ASSETS),
   ...Object.keys(ASR_HTTP_ASSETS), ...Object.keys(OCR_HTTP_ASSETS)];
 const absentModelParts = new Set(model ? [] : ASR_MODEL.parts.map(part => part.path));
 const assets = Object.fromEntries(await Promise.all(publicPaths
   .filter(path => !absentModelParts.has(path))
   .map(async path => [path, sha256(await readFile('dist' + path))])));
-const sources = Object.fromEntries(await Promise.all(['index.html', 'pages-retirement-sw.js', 'package-lock.json']
+const sources = Object.fromEntries(await Promise.all(['index.html', 'rooms.html', 'pages-retirement-sw.js', 'package-lock.json']
   .map(async path => [path, sha256(await readFile(path))])));
 const sourceCommit = initialCommit === cleanSourceCommit(root) ? initialCommit : null;
 await writeFile(buildProvenancePath, JSON.stringify({sourceCommit, sources, assets}, null, 2) + '\n');

@@ -51,6 +51,8 @@ async function startAskFirst(page,title) {
   await page.locator('#entry-room-name').fill(title);
   // A new room is private until its owner gives the undertaking (ADR-127). Asking first needs a listed room.
   assert.ok(!await page.locator('#entry-public').isChecked(),'A new room is private unless the owner says otherwise');
+  const settings=page.locator('.se-setup');
+  if(!await settings.evaluate(el=>el.open))await settings.locator('summary').click();
   await page.locator('#entry-undertaking').check();
   await page.locator('#entry-public').check();
   await page.locator('#start-chat').click();
@@ -61,7 +63,7 @@ async function askToFollow(page,title,host) {
   await page.locator('#directory-refresh').click();
   const ask = card(page,title).locator('.directory-ask > button');
   await ask.filter({hasText:/^Ask to follow$/}).click(wait);
-  await card(page,title).getByText(`If ${host} accepts, you can join their rooms with one press while they’re hosting or someone is keeping their lasting page.`,{exact:true}).waitFor();
+  await card(page,title).getByText(`Follow ${host}`,{exact:true}).waitFor();
   return card(page,title);
 }
 

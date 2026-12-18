@@ -30,6 +30,19 @@ export function renderPagesIndex({template,controlOrigin,aiOrigin,appPath,mediaL
  html = html.replace(iconMarker, `href="${pagesIconPath}"`);
  if(html.split('src="/app.js"').length!==2)throw Error('App script marker missing or duplicated');return html.replace('src="/app.js"',`src="${appPath}"`);
 }
+// Publish only the public viewer and a single directory sitemap URL.
+// No room, search text or per-room snapshot ever enters the deployment.
+export function searchAssets({template,script,controlOrigin,domain}){
+ if(!validOrigin(controlOrigin)||!validOrigin('https://'+domain)||!/^[a-z0-9.-]+$/.test(domain)||
+    !/^https:\/\/[a-z0-9.-]+(?::[0-9]+)?$/.test(controlOrigin))throw Error('Invalid room search configuration');
+ const path='/rooms/search-'+sha256(script).slice(0,16)+'.js';
+ const marker='<meta name="same-end-control-origin" content="">',src='src="/room-search.js"';
+ if(template.split(marker).length!==2||template.split(src).length!==2)throw Error('Invalid room search template');
+ const policy="default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; font-src 'self'; img-src 'self'; connect-src "+controlOrigin+"; base-uri 'none'; form-action 'none'";
+ const html=template.replace(marker,'<meta http-equiv="Content-Security-Policy" content="'+policy+'"><meta name="same-end-control-origin" content="'+controlOrigin+'">').replace(src,'src="'+path+'"');
+ const sitemap='<?xml version="1.0" encoding="UTF-8"?>\n<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9"><url><loc>https://'+domain+'/rooms/</loc></url></urlset>\n';
+ return new Map([['/rooms/index.html',Buffer.from(html)],[path,script],['/robots.txt',Buffer.from('Sitemap: https://'+domain+'/sitemap.xml\n')],['/sitemap.xml',Buffer.from(sitemap)]]);
+}
 export async function preparePages({output,controlOrigin,aiOrigin,domain,mediaLadderOrigin,webSourcePullBase,release=false}) {
  if(typeof domain!=='string'||!validOrigin('https://'+domain)||domain.includes(':'))throw Error('Expected exact frontend domain');
  if(!validOrigin(controlOrigin)||!validOrigin(aiOrigin))throw Error('Expected exact HTTPS control and AI origins');
@@ -58,6 +71,10 @@ export async function preparePages({output,controlOrigin,aiOrigin,domain,mediaLa
  const retirementWorker=await readFile(join(root,'pages-retirement-sw.js'));
  verifyBuildFile(provenance.sources,'pages-retirement-sw.js',retirementWorker);
  const entries=[['/index.html',Buffer.from(html)],[appPath,app],[pagesRetirementWorkerPath,retirementWorker]];
+ const searchTemplate=await readFile(join(root,'rooms.html'),'utf8'),script=await readFile(join(root,'dist/room-search.js'));
+ verifyBuildFile(provenance.sources,'rooms.html',searchTemplate);
+ verifyBuildFile(provenance.assets,'/room-search.js',script);
+ entries.push(...searchAssets({template:searchTemplate,script,controlOrigin,domain}));
  const rendition=await readRenditionAssets(new URL('../dist/',import.meta.url));
  verifyBuildFile(provenance.assets,rendition.asset.path,rendition.bytes);
  entries.push([rendition.asset.path,rendition.bytes]);

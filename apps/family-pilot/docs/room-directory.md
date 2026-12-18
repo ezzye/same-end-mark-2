@@ -2,6 +2,14 @@
 
 The sharer can give each guest a separate one-use invitation. A public listing requires the rights undertaking and lets visitors ask to follow. A member’s shared link also leads to a follow request. An accepted follower can enter a lasting page while another device keeps it online and the owner’s published handle remains current. See [ADR-128](../../../docs/decisions/128-entry-by-approval.md) for the current admission and return rules.
 
+## Public search · 18 December 2026
+
+Only the anonymous `rooms` array from `GET /api/directory?includeAway=1` is eligible for [public search](https://www.sameend.com/rooms/). This includes currently listed lasting pages with nobody present. It excludes plans, member links, follow-only lookups, invitations, saved rooms, requests and posts. Never search the rendered Home cards. A follower can see more on Home than the same visitor can find in public search.
+
+The title, host display name and description can match. A result links to `/rooms/?publicRoom=<id>`. A normal **Open room** link leads to `/?publicRoom=<id>` for the ordinary access checks. Neither URL carries a capability. Both require a current public listing to resolve the target. A public lookup must never fall back to a private card in this visitor’s browser.
+
+The app root keeps its static search exclusion. The public directory rechecks its data after returning to a tab and removes missing or stale results on a failed read. The [decision](../../../docs/decisions/151-listed-room-search.md) and [acceptance checks](../../../docs/verification/listed-room-search-20261218.md) cover discovery and withdrawal.
+
 ## Earlier shared-link policy · 13 November 2026
 
 The following records the previous policy. outward shared posts link directly to an unlisted private room. Anyone with the intentionally shared link joins immediately as an ordinary participant, without a listing, request, approval or extra sign-in. The shareable room-join capability conveys no host, administrator, source-signing or publishing authority; source consent remains necessary for media export. Playback waits for explicit Play. A host can disable shared-link admissions and explicitly enable new links; existing admitted participants can remain and resume with their own sessions. Full, ended, expired, revoked and temporarily unavailable states must be honest at the same room destination.

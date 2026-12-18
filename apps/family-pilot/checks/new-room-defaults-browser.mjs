@@ -15,10 +15,14 @@ try {
  for(const id of ['entry-score','entry-transcript','entry-commentary','entry-captions','cloud-ladder-enabled','entry-cloud','independent-audio'])assert.equal(await host.locator('#'+id).isChecked(),true,id+' defaults on');
  for(const id of ['entry-undertaking','entry-public','entry-export','clip-export-opt-in'])assert.equal(await host.locator('#'+id).isChecked(),false,id+' defaults off');
  for(const id of ['entry-public','entry-export'])assert.equal(await host.locator('#'+id).isDisabled(),true,id+' waits for the undertaking');
+ assert.equal(await host.locator('#entry-undertakings').isHidden(),true);
+ assert.equal(await host.locator('#access-badge').innerText(),'Private');
+ await host.locator('.se-setup summary').click();
  assert.equal(await host.locator('#entry-undertakings').isHidden(),false);
  assert.equal(await host.locator('#entry-graphic,#graphic-reading-options').count(),0);
 
  // Private: off Home, no sharing outside the room, and the owner's invitation still made.
+ await host.fill('#entry-room-name','Private by default');
  await host.click('#start-chat');await started(host);await visibility(host,'Off the homepage');
  assert.equal((await directory(host)).length,0);
  await host.waitForFunction(()=>document.body.classList.contains('room-private'));
@@ -36,12 +40,13 @@ try {
  assert.equal(await host.locator('#entry-export').isDisabled(),true,'Home returns to the private default');
 
  // Unlocked from the start: sharing on, and listed because the owner also asked for that.
+ await host.fill('#entry-room-name','Public by choice');
  await tick(host,'entry-undertaking');
  assert.equal(await host.locator('#entry-public').isDisabled(),false);assert.equal(await host.locator('#entry-public').isChecked(),false);
  assert.equal(await host.locator('#entry-export').isChecked(),true);
  await tick(host,'entry-public');
- await host.evaluate(()=>document.querySelector('#start-chat').click());await started(host);await visibility(host,'Listed on the homepage');
- const rooms=await directory(host);assert.equal(rooms.length,1);assert.ok(rooms[0].share);
+ await host.evaluate(()=>document.querySelector('#start-chat').click());await started(host);await visibility(host,'Listed · people ask to follow');
+ const rooms=await directory(host);assert.equal(rooms.length,1);assert.equal(rooms[0].title,'Public by choice');assert.equal(rooms[0].share,undefined,'a public listing does not grant admission');
  assert.equal(await host.locator('#clip-export-opt-in').isChecked(),true);
  assert.equal(await host.evaluate(()=>document.body.classList.contains('room-private')),false);
  await host.evaluate(()=>document.querySelector('#directory-unlist').click());await visibility(host,'Off the homepage');

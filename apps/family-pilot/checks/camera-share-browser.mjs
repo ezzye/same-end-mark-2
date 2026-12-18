@@ -54,6 +54,7 @@ try{
  const phone=await newPage({viewport:{width:393,height:852},isMobile:true,hasTouch:true},true);await phone.goto(origin);
  // One menu and one button on Home (ADR-135): a phone's menu holds a camera and a video file, never a tab.
  const pick=(page,menu,kind)=>page.locator(menu).selectOption(kind);
+ await phone.locator('[data-tab=room]').click();
  await phone.locator('#share-create').waitFor({state:'visible'});
  await phone.waitForFunction(()=>!document.querySelector('#share-create').disabled,null,{timeout});
  assert.deepEqual(await phone.locator('#entry-source option').evaluateAll(options=>options.map(option=>option.value)),['camera','file'],'No tab offer where the browser cannot capture a screen');

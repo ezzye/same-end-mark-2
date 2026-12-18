@@ -510,7 +510,10 @@ try {
   result.browser = browser.version();
   processSession = await browser.newBrowserCDPSession();
   const host = await open('sharer', sharerKbit);
-  if (viewerCount > 3) await host.locator('#entry-undertaking').check();
+  if (viewerCount > 3) {
+    if (!await host.locator('#entry-undertaking').isVisible()) await host.locator('.se-setup summary').click();
+    await host.locator('#entry-undertaking').check();
+  }
   await host.click('#start-chat');
   await host.waitForFunction(() => !!document.querySelector('#invite-output').value);
   const lateCount = late ? Number(late[1]) : 0,

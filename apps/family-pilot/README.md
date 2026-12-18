@@ -16,11 +16,11 @@ This is a limited pilot profile, not the fully qualified Mark 2 baseline. See [t
 
 ## Current alpha homepage
 
-At [www.sameend.com](https://www.sameend.com/), the primary action is **Share a tab and create private room** when the coordinator enables public creation. A second action creates an unlisted room before capture. Sharers can issue a separate one-use invitation for each person. After the rights undertaking, they can also list the room and accept follow requests. A complete viewer invitation opens its scrolling feed automatically; browsers can still require a sound gesture. No room media is exposed by its directory listing.
+Open [Same End](https://www.sameend.com/) to try the [sample room](../../docs/decisions/150-first-visit.md), start a private room by name or enter an invitation. **Explore** opens the illustrated guide. A room name reveals the sharing choices. A complete invitation keeps priority over the sample. A browser may still require a gesture for sound.
 
-The homepage, host controls, invitation entry and room stream use the same photographic broadcast design. Photos are pinned same-origin application assets with credits; they depict atmosphere, not a live/private programme preview. See the [site-wide design release record](../../docs/sitewide-design-release-2026-11-08.md) and [directory contract](docs/room-directory.md). A public listing, membership count or connection does not establish playback.
+[Search listed rooms](https://www.sameend.com/rooms/) has its own HTML and browser entry point. It uses the anonymous public directory without opening the personalised app. [ADR-151](../../docs/decisions/151-listed-room-search.md) describes the search fields, crawler boundary and withdrawal. See the [directory contract](docs/room-directory.md) and [browser checks](../../docs/verification/listed-room-search-20261218.md).
 
-On the public site, **Share a tab** and **Start without a tab** each create a new unlisted room. Public starts have no per-address or daily allowance. Each ordinary room has its own record. Existing invitations keep working. See the [room creation and directory notes](../../docs/verification/open-room-creation-20261117.md).
+The rights undertaking and public listing remain two separate choices. The owner can issue one personal invitation per visitor. The [room creation notes](../../docs/verification/open-room-creation-20261117.md) describe the earlier creation flow. The [edge guide](../../docs/edge-room-keeping.md) distinguishes a saved owner page from a running peer.
 
 ## Legacy live-casting profile
 

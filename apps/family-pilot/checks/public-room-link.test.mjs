@@ -61,7 +61,7 @@ function setup(search,rooms,hash='',options={}){
  Object.defineProperty(globalThis,'localStorage',{value:options.storage??new MemoryStorage(),configurable:true});
  let directory;
  try {
-  directory=mountRoomDirectory({request,host:options.host||(()=>null),follows:options.follows,resumeOwn:options.resumeOwn,canBrowse:options.canBrowse,ready:options.ready||(()=>true),canEnter:options.canEnter||(()=>true),canAutoJoin:options.canAutoJoin,browsingFromRoom:options.browsingFromRoom,approvalEntry:options.approvalEntry,
+  directory=mountRoomDirectory({request,host:options.host||(()=>null),follows:options.follows,followerRooms:options.followerRooms,resumeOwn:options.resumeOwn,canBrowse:options.canBrowse,ready:options.ready||(()=>true),canEnter:options.canEnter||(()=>true),canAutoJoin:options.canAutoJoin,browsingFromRoom:options.browsingFromRoom,approvalEntry:options.approvalEntry,
    sealFollow:options.sealFollow,viewerSessionKey:options.viewerSessionKey,join:options.join|| (async url=>{joins.push(url);return true;})});
  } finally {
   globalThis.setInterval=old;
@@ -82,7 +82,7 @@ test('approval-aware Home ignores an old entry token and explains unsigned cards
  assert.equal(f.joins.length,0);
  const card=f.nodes.get('directory-rooms').children[0];
  assert.equal(card.children.some(child=>child.tagName==='a'||child.className==='directory-ask'),false);
- assert.match(card.children.at(-1).textContent,/reopen.*invitation/);
+ assert.equal(card.children.at(-1).textContent,'Invitation required.');
 });
 test('a sealed follow request is tied to the requesting browser key without putting that key in its receipt',async()=>{
  const owner=syntheticFollowOwner(),storage=new MemoryStorage(),viewerKey='D'.repeat(42)+'A';
@@ -144,7 +144,7 @@ test('listed target requires a deliberate request, host approval and a separate 
  const f=setup(`?publicRoom=${id}`,[room(id),room(other)]);await tick();
  assert.equal(f.nodes.get('directory-rooms').children.length,1);assert.equal(f.calls.length,1);assert.equal(f.joins.length,0);
  const card=f.nodes.get('directory-rooms').children[0],[ask,form,sent]=card.children.at(-1).children;assert.equal(ask.textContent,'Ask to join');assert.equal(form.hidden,true,'the note to the host stays folded until asked for');ask.onclick();assert.equal(form.hidden,false);form.children[1].children[0].value='Visitor';await form.onsubmit({preventDefault(){}});
- assert.equal(ask.textContent,'Asked to join');assert.equal(ask.disabled,true);assert.equal(sent.textContent,'Sent. Check your join requests here.');
+ assert.equal(ask.textContent,'Asked to join');assert.equal(ask.disabled,true);assert.equal(sent.textContent,'Request sent.');
  assert.equal(f.calls.filter(call=>call?.action==='request').length,1);assert.equal(f.joins.length,0);
  f.nodes.get('directory-review').onclick();await tick();assert.match(f.nodes.get('directory-pending').children[0].children[1].textContent,/Waiting/);assert.equal(f.joins.length,0);
  f.approve();f.nodes.get('directory-review').onclick();await tick();const box=f.nodes.get('directory-pending').children[0];assert.match(box.children[1].textContent,/approved/);assert.equal(f.joins.length,0);box.children[2].onclick();await tick();assert.equal(f.joins.length,1);const joined=new URL(f.joins[0]);assert.equal(joined.search,'');const fragment=new URLSearchParams(joined.hash.slice(1));assert.deepEqual(Object.fromEntries(fragment),{room:id,join:requestToken,source:'source'});
@@ -542,4 +542,21 @@ test('a held room is Earlier and the cards say Live now',async()=>{
  const cards=page.nodes.get('directory-rooms').children;
  assert.deepEqual(cards.map(badge),['Live now','Earlier'],'live rooms come before earlier ones');
  assert(cards[1].children.some(child=>child.tagName==='a'),'an Earlier room can still be opened');
+});
+
+test('a public target never resolves from a previously opened member link or a follower lookup',async()=>{
+ let lookups=0;
+ const page=setup('?publicRoom='+id,[],'',{
+  list:()=>({rooms:[room(other)],followers:1}),
+  follows:{load:async()=>true,has:()=>true,list:()=>[]},
+  followerRooms:{lookups:async()=>{lookups++;return []}},
+ });
+ page.directory.linked({...room(id),title:'Private card'},'A'.repeat(43),id);
+ page.directory.navigate();
+ await tick();await tick();
+ assert.equal(lookups,0);
+ assert.equal(page.nodes.get('directory-status').textContent,'This room is no longer listed. Choose another room.');
+ const cards=page.nodes.get('directory-rooms').children;
+ assert.deepEqual(cards.map(card=>card.children[0].textContent),['Listed room']);
+ assert.deepEqual(page.joins,[]);
 });

@@ -2,6 +2,8 @@
 
 2 December 2026. This changes the public entry policy in [ADR-063](063-listed-rooms-open-directly.md). The rights undertaking and device limits follow [ADR-127](127-private-by-default.md). Owner-approved follows use [ADR-118](118-follow.md), [sealed requests](119-sealed-requests.md) and [private follower handles](122-rooms-for-followers.md).
 
+**18 December update.** [ADR-151](151-listed-room-search.md) makes listed rooms searchable on a separate public page. Admission and unlisted access keep the rules below.
+
 **15 December update.** [ADR-142](142-personal-invitations.md) adds a persistent follow to a personal invitation, preserves entry-only post links and lets the host ask a question before reviewing other requests.
 
 ## Decision
