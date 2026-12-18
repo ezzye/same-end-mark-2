@@ -16,7 +16,7 @@ export function createScreenAwake(o:{
   const store=o.store??(()=>{try{return globalThis.localStorage}catch{return undefined}});
   const visible=o.visible??(()=>globalThis.document?.visibilityState!=='hidden');
   const offered=o.offered!==false&&!!locks;
-  let wanted=false,held:Sentinel|undefined,asking=false;
+  let wanted=false,held:Sentinel|undefined,asking=false,failed=false;
   try{wanted=offered&&store()?.getItem(KEY)==='on'}catch{wanted=false}
   o.row.hidden=!offered;o.box.checked=wanted;
   const say=(words:string)=>{if(o.status.textContent!==words)o.status.textContent=words};
@@ -24,6 +24,7 @@ export function createScreenAwake(o:{
     if(!offered)return;
     const need=wanted&&o.inRoom()&&visible();
     if(!need){
+      failed=false;
       const old=held;
       held=undefined;
       say(wanted?'The screen can stay on while you are in a room and Same End is visible.':'');
@@ -31,7 +32,7 @@ export function createScreenAwake(o:{
       return;
     }
     if(held||asking)return;
-    asking=true;
+    asking=true;failed=false;
     try{
       const lock=await locks!.request('screen');
       if(!wanted||!o.inRoom()||!visible()){
@@ -41,12 +42,15 @@ export function createScreenAwake(o:{
       held=lock;
       lock.addEventListener('release',()=>{
         if(held!==lock)return;
-        held=undefined;
+        held=undefined;failed=true;
         say('The browser released the screen. Turn the setting off and on to try again.');
       });
       say('The screen is staying on while Same End is visible.');
     }catch{
-      if(wanted&&o.inRoom()&&visible())say('This browser would not keep the screen on. A low battery setting can prevent it.');
+      if(wanted&&o.inRoom()&&visible()){
+        failed=true;
+        say('This browser would not keep the screen on. A low battery setting can prevent it.');
+      }
     }
     finally{asking=false}
   }
@@ -56,5 +60,5 @@ export function createScreenAwake(o:{
     void sync();
   };
   globalThis.document?.addEventListener?.('visibilitychange',()=>void sync());
-  return {sync,holding:()=>!!held};
+  return {sync,holding:()=>!!held,failed:()=>failed};
 }

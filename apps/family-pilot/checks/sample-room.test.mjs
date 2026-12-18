@@ -4,7 +4,7 @@ import {build} from 'esbuild';
 import {readFile} from 'node:fs/promises';
 
 const code=await build({stdin:{contents:"export * from './src/sample-match';export * from './src/sample-room'",resolveDir:process.cwd()},bundle:true,write:false,format:'esm'});
-const {kick,bar,bounce,ballAt,overLine,replayTime,replayLength,challengeLink,challengeCall}=await import('data:text/javascript;base64,'+Buffer.from(code.outputFiles[0].contents).toString('base64'));
+const {kick,bar,bounce,ballAt,overLine,replayTime,replayLength,challengeLink,challengeCall,penaltyCall,penaltyLink}=await import('data:text/javascript;base64,'+Buffer.from(code.outputFiles[0].contents).toString('base64'));
 
 test('the sample and goal-line replay show the same bounce with the whole ball over',()=>{
  assert.deepEqual(ballAt(kick),[0,11,.11]);
@@ -27,6 +27,16 @@ test('a sample challenge only carries a binary verdict, independent of the curre
  }
  for(const invalid of ['#call=goal&room=test','#room=test&call=out','#call=goal&call=out','#call=','goal','#call=%67oal','#go=test','#call=out?'])assert.equal(challengeCall(invalid),undefined);
  assert(!challengeLink('bad&room=hidden').includes('room'));
+});
+test('real kicks and the original illustrated challenges keep separate spoilers and never carry a credential',()=>{
+ for(const call of ['goal','out']){
+  const link=penaltyLink(call);
+  assert.equal(link,'https://www.sameend.com/#kick='+(call==='goal'?'goal':'save'));
+  assert.equal(penaltyCall(new URL(link).hash),call);
+  assert.equal(challengeCall(new URL(link).hash),undefined);
+  assert.equal(penaltyCall(new URL(challengeLink(call)).hash),undefined);
+ }
+ for(const hash of ['#kick=save&host=secret','#pair=secret','#call=out','#kick=out','#kick=%67oal'])assert.equal(penaltyCall(hash),undefined);
 });
 test('no setup manual on Home, and transport and consent controls are still available',async()=>{
  const html=await readFile('index.html','utf8');

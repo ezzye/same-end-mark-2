@@ -1,6 +1,8 @@
 // A private three-browser journey over the actual control and WebRTC paths.
 import {chooseTestNickname,clickChatPost} from './test-nickname.mjs';
 import assert from 'node:assert/strict';
+import {observeVideoBlobs} from './video-blob-proof.mjs';
+import {freshInvitation} from './fresh-invitation-browser.mjs';
 import {createHash, randomUUID} from 'node:crypto';
 import {execFileSync} from 'node:child_process';
 import {readFile, writeFile} from 'node:fs/promises';
@@ -56,6 +58,7 @@ async function makePage(mobile = false) {
   });
   const page = await context.newPage();
   page.setDefaultTimeout(25000);
+  await page.addInitScript(observeVideoBlobs);
   await page.addInitScript(() => {
     window.attachmentMedia = [];
     for (const event of ['loadedmetadata','playing','timeupdate','ended','error']) {
@@ -131,17 +134,25 @@ try {
   await owner.locator('#page-name').fill(fixture);
   await owner.locator('#page-create').click();
   await owner.waitForFunction(()=>document.querySelector('#invite-output').value.includes('#go='));
-  const invite=await owner.locator('#invite-output').inputValue();
+  const invite=await freshInvitation(owner);
   roomId=new URL(invite).hash.slice(4).split('.')[0];
   assert.match(roomId,/^[\w-]{22}$/);
   await open(proposer,invite);
-  await open(reader,invite);
+  await open(reader,await freshInvitation(owner));
   await Promise.all([ready(owner),ready(proposer),ready(reader)]);
   stage='owner picture from file picker';
   const pictureWords='An orange test picture with its own caption';
   await attach(owner,pictureWords,{name:'orange.png',mimeType:'image/png',buffer:picture});
   await status(owner,'Added to your page');
-  const image=saved(reader,pictureWords).locator('img').first();
+  const pictureRow=saved(reader,pictureWords);
+  const image=pictureRow.locator('img').first();
+  const load=pictureRow.getByRole('button',{name:'Load picture',exact:true});
+  await image.or(load).first().waitFor();
+  if(!await image.isVisible()){
+    // A reader may still be waiting for the automatic local copy.
+    // Exercise the same on-demand retrieval available to that reader.
+    await load.click({timeout:4000}).catch(async error=>{if(!await image.isVisible())throw error;});
+  }
   await image.waitFor();
   assert(await image.evaluate(async img=>{await img.decode();return img.naturalWidth===320 && img.naturalHeight===180;}));
   const pictureHead=await head();
@@ -175,14 +186,11 @@ try {
     v.tag==='VIDEO' && v.frames>1 && v.decoded>0 && v.seconds>0.3),undefined,{timeout:75000});
   const startedAfterMs=Math.round(performance.now()-playbackAt);
   stage='verify exact video bytes on the reader';
-  await clip.getByRole('button',{name:'Send video',exact:true}).click();
-  const dialog=reader.getByRole('dialog',{name:'Send video',exact:true});
-  const downloading=reader.waitForEvent('download');
-  await dialog.getByRole('button',{name:'Download video',exact:true}).click();
-  const file=await downloading;
-  const path=await file.path();
-  assert.equal(digest(await readFile(path)),digest(movie));
-  await dialog.getByRole('button',{name:'Close',exact:true}).click();
+  // The room is private. Keep export hidden and compare the bytes of the
+  // generated fixture inside the browser which is already playing them.
+  assert.equal(await clip.locator('[data-action=send-video]:visible').count(),0);
+  const videoHash=await clip.locator('video').evaluate(video=>window.blobProofs.get(video.currentSrc));
+  assert.equal(videoHash,digest(movie));
   cases.guestVideo={bytes:movie.length,hashMatched:true,decodedVideoAndAudio:true,startedAfterMs,revision:approvedHead};
   stage='decline a second guest file';
   const rejectWords='A separate sound offer for decline';

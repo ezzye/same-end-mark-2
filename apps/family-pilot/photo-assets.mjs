@@ -24,8 +24,17 @@ export const APP_ASSETS = Object.freeze({
   '/icons/app-512.png': Object.freeze({ bytes: 16059, sha256: 'ea8f1bfecb7fa2eecdc042289fee8aeb194f030f0bb0051effc306e07bc0e5b6', mime: 'image/png' }),
   '/notify/sw.js': Object.freeze({ bytes: 3128, sha256: 'bf0787fe9159bfbd1bc275dc753afef2dc3ee4118cc8bb1cd3625811ee1ce697', mime: 'text/javascript; charset=utf-8' }),
 });
-// Every static application asset the page may request besides "/" and app.js.
-export const PAGE_ASSETS = Object.freeze({
+// The legacy control origin never serves the sample film.
+export const COORDINATOR_ASSETS = Object.freeze({
   ...FONT_ASSETS, ...PHOTO_ASSETS, ...APP_ASSETS,
   '/favicon.ico': Object.freeze({ bytes: 5250, sha256: '8fd003b469e0e3831132761ba4e4d221eae9a0cf235dfb01d43ecd7509f71fbe', mime: 'image/x-icon' }),
 });
+
+// BikeMike's CC0 film is a fixed example in the application, separate from
+// any room or upload. Only Pages and the loopback UI serve these three paths.
+export const SAMPLE_ASSETS = Object.freeze({
+  '/sample/wattens-v1.jpg': Object.freeze({bytes:107496,sha256:'abb6c2344e644476daba5f72ab41a9c63ff1498ed1efba74b6d5562cde46e511',mime:'image/jpeg'}),
+  '/sample/whistle-v1.mp4': Object.freeze({bytes:785728,sha256:'8ea50f21695a5a6ca1920bd8051c969ce944bc46d1b93befc1514cd69ec963e2',mime:'video/mp4'}),
+  '/sample/last-kick-v1.mp4': Object.freeze({bytes:1364609,sha256:'ac10b3aaa45cdaa39a2b19babe618d7808c283eae3306aea86c49b4e870617ec',mime:'video/mp4'}),
+});
+export const PAGE_ASSETS=Object.freeze({...COORDINATOR_ASSETS,...SAMPLE_ASSETS});

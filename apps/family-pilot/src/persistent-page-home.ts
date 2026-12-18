@@ -1,7 +1,7 @@
 import {keeperShell,keeperAttachment,listOwnerPages,clearKeeperAttachment} from './persistent-page-entry';
 
 export function pageHome(actions:{
-  create:()=>void;open:(id:string)=>void;attach:(invitation:string)=>void;remove:(id:string,name:string,retry:boolean)=>void;userBusy:()=>boolean;notice:(text:string)=>void;
+  create:()=>void;open:(id:string)=>void;attach:(invitation:string,startup?:boolean)=>void;remove:(id:string,name:string,retry:boolean)=>void;userBusy:()=>boolean;notice:(text:string)=>void;
 }) {
   const el=<T extends HTMLElement>(id:string)=>document.getElementById(id) as T|null;
   const area=el('lasting-pages'),select=el<HTMLSelectElement>('saved-pages');
@@ -41,7 +41,7 @@ export function pageHome(actions:{
       if(bridge && tryStartup && !triedStartup && !actions.userBusy()){
         triedStartup=true;
         if(saved?.role==='owner')actions.open(saved.roomId);
-        if(saved?.role==='viewer')actions.attach(saved.invitation);
+        if(saved?.role==='viewer')actions.attach(saved.invitation,true);
       }
     }catch{actions.notice('Saved pages could not be opened in this browser profile.');}
   };

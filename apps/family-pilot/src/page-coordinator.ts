@@ -3,7 +3,7 @@ import {CHAT_ROOM_PROFILE} from '../room-profile.mjs';
 import {readControlOrigin,roomRequestUrl} from './control-origin';
 export type PageOptions={controlOrigin?:string; createKey?:string; registration?:string; signal?:AbortSignal; fetch?:typeof fetch};
 type PublicHead=PageHead & {roomId:string;sourceKey:string};
-type ViewerEpoch={roomId:string;sourceKey:string;expiresAtMs:number;profile:typeof CHAT_ROOM_PROFILE;viewerToken:string;ownerInvite?:true};
+type ViewerEpoch={roomId:string;sourceKey:string;expiresAtMs:number;profile:typeof CHAT_ROOM_PROFILE;viewerToken:string;ownerInvite?:true;deviceId?:string};
 type OwnerEpoch=ViewerEpoch & {hostToken:string;registration:string};
 async function request<T>(body:Record<string,unknown>,options:PageOptions={},missing=false):Promise<T> {
   const endpoint=roomRequestUrl('/api/page',readControlOrigin(options.controlOrigin??''));

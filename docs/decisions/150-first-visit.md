@@ -2,6 +2,8 @@
 
 18 December 2026. First implemented locally for review. The subsequent release request includes this change and [public listing search](151-listed-room-search.md).
 
+The [Wattens replay](153-last-kick-at-wattens.md) supersedes the fictional default below. Existing illustrated challenge links still open their original play.
+
 ## Decision
 
 Home offers a football moment even when nobody is hosting. Pressing **Play sample room** runs a fictional penalty in the browser. The two cameras share a single trajectory. The goal-line replay holds at the bounce, when the whole ball is behind the line. Picking a verdict is optional. The scripted chat is labelled as a sample. Messages and reactions last only in the local view. No public event, other spectator or real match is implied.

@@ -3,6 +3,7 @@ import {pageRoomId,pageChallengeBytes,pageDeleteBytes,verifyPageProof,verifyPage
 import {approvalNeeded,memberLink} from './room-directory.mjs';
 import {readPlannedClaim} from './plan-invitations.mjs';
 import {admissionToken,invitationAccess,InvitationUsedError,tokenHash,viewerSessionHash} from './room-invitations.mjs';
+import {deviceAccess} from './room-devices.mjs';
 import {pageDirectoryKey,pageInboxKey,pageFollowersKey} from './page-directory-state.mjs';
 import {CHAT_ROOM_PROFILE} from '../room-profile.mjs';
 
@@ -31,15 +32,15 @@ export function makePageCoordinator({store,secret,epoch,requestedEpoch,deletion,
     return !extra.length && Number.isSafeInteger(until) && until>at && until<=at+challengeTtl &&
       /^[A-Za-z0-9_-]{32}$/.test(nonce) && same(tag,mac('page-challenge/1',roomId,expiry,nonce));
   }
-  async function credentials(record,owner,grant,ownerInvite=false) {
+  async function credentials(record,owner,grant,ownerInvite=false,deviceId) {
     const {roomId,sourceKey}=record;
     const viewerToken=mac('page-viewer/1',roomId,sourceKey);
     const hostFor=expiresAtMs=>mac('page-host/1',roomId,sourceKey,expiresAtMs);
     const expiresAtMs=await epoch({roomId,sourceKey,viewerToken,hostFor});
     if (expiresAtMs===null) return conflict();
-    return result(200,{roomId,sourceKey,viewerToken:grant??viewerToken,expiresAtMs,profile:CHAT_ROOM_PROFILE,...(ownerInvite?{ownerInvite:true}:{}),...(owner?{hostToken:hostFor(expiresAtMs),registration:mac('page-registration/1',roomId)}:{})});
+    return result(200,{roomId,sourceKey,viewerToken:grant??viewerToken,expiresAtMs,profile:CHAT_ROOM_PROFILE,...(ownerInvite?{ownerInvite:true}:{}),...(deviceId?{deviceId}:{}),...(owner?{hostToken:hostFor(expiresAtMs),registration:mac('page-registration/1',roomId)}:{})});
   }
-  return async (body,{canRegister=false}={})=>{
+  return async (body,{canRegister=false,boundDeviceOnly=false}={})=>{
     const {roomId,action}=body??{};
     if (typeof roomId!=='string' || !/^[A-Za-z0-9_-]{21}[AQgw]$/.test(roomId)) return bad();
     const key=pageKey(roomId);
@@ -53,6 +54,9 @@ export function makePageCoordinator({store,secret,epoch,requestedEpoch,deletion,
       const {viewerToken}=body, sessionHash=viewerSessionHash(body.viewerSessionKey);
       if (!record || !admissionToken(viewerToken) || (body.viewerSessionKey!==undefined&&!sessionHash))return viewerDenied(sessionHash);
       const access=(await store.get(pageDirectoryKey(roomId)))?.data;
+      const device=deviceAccess(access,viewerToken,sessionHash,now());
+      if(boundDeviceOnly&&!device?.session)return viewerDenied(sessionHash);
+      if(device)return credentials(record,false,viewerToken,false,device.id);
       const viewerHash=tokenHash(mac('page-viewer/1',roomId,record.sourceKey));
       const invitation=invitationAccess({...access,viewerHash},viewerToken,sessionHash);
       if (invitation==='used') {

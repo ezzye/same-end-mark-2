@@ -3,10 +3,12 @@ import type {ObjectDescriptor} from './contracts';
 import type {ObjectEngine} from './current-engine';
 import type {PageStore} from './kept-page-store';
 import {fetchParts,type SwarmOptions} from './part-swarm';
+import {readReceipt,type RoomCopy} from './room-copy';
 import {createKeptUnavailable} from './kept-page-unavailable';
 import {CHUNK,LIMIT,MANIFEST_LIMIT,chunkScope,seal,unseal,validDescriptor,validTarget,type Target} from './kept-page-replica-wire';
 
 type Options={roomId:string;sourceKey:string;engine:ObjectEngine;store:PageStore;readHead:()=>Promise<PageHead|null>;
+  receipt?:(peer:string,copy:RoomCopy)=>void;
   isOwnerPeer?:(peer:string)=>boolean;copyIdentity?:()=>string;
   keepEntry?:(entry:PageEntry)=>boolean;skipEntry?:(entry:PageEntry)=>boolean;
   automaticAsset?:(entry:PageEntry)=>boolean;holdBackgroundMedia?:()=>boolean;holdBackgroundVideo?:()=>boolean;availabilityChanged?:()=>void;fullReplica?:()=>boolean;holdMs?:number;canServe:()=>boolean;canReceive:()=>boolean;unavailable?:(kind:'waiting'|'gone')=>void;current:()=>boolean;send:(peer:string,raw:string)=>boolean;changed:(page:PageManifest|null)=>void};
@@ -600,6 +602,11 @@ export function createKeptPageReplica(o:Options) {
     if(m?.type!==type)return false;
     const now=Date.now(),rate=rates.get(peer);
     if(!rate||now-rate.start>=1000)rates.set(peer,{start:now,n:1});else if(++rate.n>64)return true;
+    if(m.op==='stored'){
+      const copy=readReceipt(m);
+      if(copy&&copy.head===cachedHead?.hash)o.receipt?.(peer,copy);
+      return true;
+    }
     if(m.op==='hello'){
       const first=!willing.has(peer);willing.add(peer);
       if(first){send(peer,{op:'hello'});if(readyOwner(peer))void sync();}
@@ -657,6 +664,10 @@ export function createKeptPageReplica(o:Options) {
   doc?.addEventListener('visibilitychange',expireHold);
   doc?.defaultView?.addEventListener('pageshow',expireHold);
   return {ready,forget,receive,refresh,isCurrentHead,
+    receipt(copy:RoomCopy){
+      if(copy.head!==cachedHead?.hash)return;
+      for(const peer of willing)if(o.isOwnerPeer?.(peer))send(peer,{op:'stored',...copy});
+    },
     deliveryChanged(){supplierChanged();void sync();},
     choicesChanged(){background?.abort();void sync();},
     requestAsset:(hash:string)=>onDemand({kind:'asset',key:hash},hash),requestAssets:onDemandParts,

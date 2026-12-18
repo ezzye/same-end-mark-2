@@ -6,7 +6,7 @@ export const DEPENDENCY_NOTICE_FILES = [
   ['@noble/curves', 'LICENSE'], ['@noble/hashes', 'LICENSE'],
   ['twitter-text', 'LICENSE'], ['twemoji-parser', 'LICENSE.md'],
   ['core-js', 'LICENSE'], ['@babel/runtime', 'LICENSE'],
-  ['punycode', 'LICENSE-MIT.txt'],
+  ['punycode', 'LICENSE-MIT.txt'], ['uqr','LICENSE'],
 ];
 
 export async function readApplicationNotices({ includePeerTransport = true } = {}) {

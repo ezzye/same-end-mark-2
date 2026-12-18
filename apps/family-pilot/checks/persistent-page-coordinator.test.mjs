@@ -863,3 +863,159 @@ test('local following lookup and a held page recover after restart from the expi
  await start();
  assert.deepEqual((await act('followed',{handles:[handle]})).data.rooms,[]);
 });
+
+test('pairing is owner-only, private, short-lived, separate from invitations and bound at socket admission',async()=>{
+ const disconnected=[],f=cloud({rawForms:true,disconnect:async id=>disconnected.push(id)}),p=await identity();
+ const owner=await client.openPageEpoch(p.sourceKey,p.privateKey,p.manifest,f.options);
+ await f.join(owner,'host','host');
+ const dir=(action,fields={})=>f.http({action,roomId:p.roomId,hostToken:owner.hostToken,...fields},'/api/directory');
+ const open=(token,session)=>client.readPageEpoch(p.roomId,token,f.options,session);
+ const sessions=[randomBytes(32).toString('base64url'),randomBytes(32).toString('base64url')];
+ const denied={status:403,code:'link-unavailable'};
+ for(const action of ['pair-create','pair-list','pair-revoke']){
+  assert.equal((await dir(action,{hostToken:owner.viewerToken})).status,400);
+  assert.equal((await dir(action,{extra:true})).status,400);
+ }
+ const expired=(await dir('pair-create')).data;
+ f.advance(600000);
+ await assert.rejects(open(expired.token,sessions[0]),denied);
+ assert.deepEqual((await dir('pair-list')).data,{devices:[]});
+ const obsolete=(await dir('pair-create')).data;
+ const {token,deviceId,untilMs}=(await dir('pair-create')).data;
+ assert.match(deviceId,/^[0-9a-f]{24}$/);
+ await assert.rejects(open(obsolete.token,sessions[0]),denied);
+ await assert.rejects(open(token),{status:403});
+ assert.deepEqual((await dir('pair-list')).data,{devices:[{deviceId,untilMs}]});
+ assert.deepEqual(await f.listed(),[]);
+ const viewers=await Promise.all(sessions.map(session=>open(token,session)));
+ for(const viewer of viewers){
+  assert.equal(viewer.deviceId,deviceId);
+  assert.equal(viewer.hostToken,undefined);
+  assert.equal(viewer.ownerInvite,undefined);
+  assert.equal(viewer.registration,undefined);
+ }
+ const auth=await Promise.all(viewers.map((viewer,i)=>f.prepareJoin(viewer,'viewer','device-'+i,sessions[i])));
+ const results=await Promise.all(auth.map(ready=>ready()));
+ assert.deepEqual(results.map(x=>x.statusCode).sort(),[200,403]);
+ const win=results.findIndex(x=>x.statusCode===200),connection='device-'+win,session=sessions[win];
+ const peerId=f.sent.find(([id,frame])=>id===connection&&frame.type==='welcome')[1].selfId;
+ assert.deepEqual((await dir('pair-list')).data,{devices:[{deviceId,peerId}]});
+ assert.equal((await dir('pair-revoke',{deviceId,pendingOnly:true})).data.removed,false);
+ await assert.rejects(open(token,sessions[1-win]),denied);
+ for(const action of ['direct-create','pair-list','pair-create','invite-create','follow-owner','pair-revoke']){
+  const data=action==='follow-owner'?{invitation:token}:{token};
+  assert.equal((await dir(action,{hostToken:undefined,...data,viewerSessionKey:session})).status,400);
+ }
+ const state=f.rows.get(pageDirectoryKey(p.roomId)).data;
+ assert.ok(!JSON.stringify(state).includes(token));
+ assert.ok(!JSON.stringify(state).includes(session));
+ assert.equal(state.invites,undefined);
+ const guest=(await dir('invite-create')).data.token;
+ await f.join(await open(guest,sessions[1-win]),'viewer','guest',sessions[1-win]);
+ assert.equal((await dir('direct-enable')).status,200);
+ assert.equal((await dir('direct-create',{hostToken:undefined,token,viewerSessionKey:session})).status,400);
+ assert.equal((await dir('direct-create',{hostToken:undefined,token:guest,viewerSessionKey:sessions[1-win]})).status,200);
+ assert.deepEqual(await f.listed(),[]);
+ f.advance(610000);
+ assert.equal((await open(token,session)).deviceId,deviceId);
+ assert.equal((await dir('pair-revoke',{deviceId})).data.removed,true);
+ assert.ok(f.sent.some(([id,frame])=>id==='guest'&&frame.type==='peer-left'&&frame.id===peerId));
+ assert.ok(f.sent.some(([id,frame])=>id===connection&&frame.type==='device-removed'));
+ assert.equal(disconnected.at(-1),connection);
+ await assert.rejects(open(token,session),denied);
+ assert.equal((await f.ping(connection)).statusCode,403);
+ assert.equal((await f.ping('guest')).statusCode,200);
+ assert.equal((await open(guest,sessions[1-win])).ownerInvite,true);
+ assert.deepEqual((await dir('pair-list')).data,{devices:[]});
+});
+
+test('a paired device can renew after a whole transport epoch and forget itself with the owner away',async()=>{
+ const f=cloud({rawForms:true}),p=await identity();
+ const owner=await client.openPageEpoch(p.sourceKey,p.privateKey,p.manifest,f.options);
+ await f.join(owner,'host','owner');
+ const dir=(action,fields)=>f.http({action,roomId:p.roomId,...fields},'/api/directory');
+ const {token,deviceId}=(await dir('pair-create',{hostToken:owner.hostToken})).data;
+ const viewerSessionKey=randomBytes(32).toString('base64url');
+ const open=()=>client.readPageEpoch(p.roomId,token,f.options,viewerSessionKey);
+ await f.join(await open(),'viewer','edge',viewerSessionKey);
+ await f.leave('owner');await f.leave('edge');
+ f.advance(ROOM_LIFETIME_MS+1000);
+ assert.deepEqual(await f.listed(),[]);
+ const fresh=await open();
+ assert.ok(fresh.expiresAtMs>owner.expiresAtMs);
+ assert.deepEqual(await f.listed(),[]);
+ assert.equal(fresh.deviceId,deviceId);
+ await f.join(fresh,'viewer','return',viewerSessionKey);
+ assert.equal((await dir('pair-stop',{token,viewerSessionKey:'z'.repeat(43)})).status,403);
+ assert.equal((await dir('pair-stop',{token,viewerSessionKey})).status,200);
+ await assert.rejects(open(),{status:403,code:'link-unavailable'});
+});
+
+test('closing the code can race host departure and only cancels an unused link',async()=>{
+ for(const bound of [false,true]){
+  const f=cloud({rawForms:true}),p=await identity();
+  const owner=await client.openPageEpoch(p.sourceKey,p.privateKey,p.manifest,f.options);
+  await f.join(owner,'host','owner');
+  const dir=(action,fields)=>f.http({action,roomId:p.roomId,hostToken:owner.hostToken,...fields},'/api/directory');
+  const {token,deviceId}=(await dir('pair-create')).data;
+  const session=randomBytes(32).toString('base64url');
+  const open=()=>client.readPageEpoch(p.roomId,token,f.options,session);
+  const pending=await f.prepareJoin(await open(),'viewer','edge',session);
+  if(bound)assert.equal((await pending()).statusCode,200);
+  await f.leave('owner');
+  assert.equal((await dir('pair-create')).status,400);
+  assert.equal((await dir('pair-revoke',{deviceId,hostToken:token})).status,400);
+  assert.equal((await dir('pair-revoke',{deviceId,pendingOnly:true})).data.removed,!bound);
+  if(bound)assert.equal((await open()).deviceId,deviceId);
+  else{
+   assert.equal((await pending()).statusCode,403);
+   await assert.rejects(open(),{code:'link-unavailable'});
+  }
+  assert.deepEqual(await f.listed(),[]);
+ }
+});
+
+test('Unpair at Home works after the whole room connection expires without a prior Resume',async()=>{
+ const f=cloud({rawForms:true}),p=await identity();
+ const owner=await client.openPageEpoch(p.sourceKey,p.privateKey,p.manifest,f.options);
+ await f.join(owner,'host','owner');
+ const dir=(action,fields)=>f.http({action,roomId:p.roomId,...fields},'/api/directory');
+ const {token}=(await dir('pair-create',{hostToken:owner.hostToken})).data;
+ const viewerSessionKey=randomBytes(32).toString('base64url');
+ const open=()=>client.readPageEpoch(p.roomId,token,f.options,viewerSessionKey);
+ await f.join(await open(),'viewer','edge',viewerSessionKey);
+ await f.leave('edge');await f.leave('owner');
+ f.advance(ROOM_LIFETIME_MS+1000);
+ assert.equal((await dir('pair-stop',{token:owner.viewerToken,viewerSessionKey})).status,403);
+ assert.equal((await dir('pair-stop',{token,viewerSessionKey:randomBytes(32).toString('base64url')})).status,403);
+ assert.equal((await dir('pair-stop',{token,viewerSessionKey})).data.removed,true);
+ await assert.rejects(open(),{code:'link-unavailable'});
+ assert.deepEqual(await f.listed(),[]);
+});
+
+test('a listed page publishes no pairing credentials and removing its listing hides it while the device stays',async()=>{
+ const f=cloud(),p=await identity();
+ const owner=await client.openPageEpoch(p.sourceKey,p.privateKey,p.manifest,f.options);
+ await f.join(owner,'host','owner');
+ const dir=(action,fields={})=>f.http({action,roomId:p.roomId,hostToken:owner.hostToken,...fields},'/api/directory');
+ assert.equal((await dir('listing',{listed:true,title:'Public room',description:'Films',host:'Owner',openDirect:true})).status,200);
+ const {token,deviceId}=(await dir('pair-create')).data;
+ const session=randomBytes(32).toString('base64url');
+ const check=async()=>{
+  const rows=await f.listed();assert.equal(rows.length,1);assert.equal(rows[0].title,'Public room');
+  const text=JSON.stringify(rows);
+  for(const secret of [token,deviceId,session,owner.hostToken,'viewerToken','deviceId','devices','sessionHash','untilMs'])
+   assert.equal(text.includes(secret),false);
+ };
+ await check();
+ const open=()=>client.readPageEpoch(p.roomId,token,f.options,session);
+ await f.join(await open(),'viewer','paired',session);
+ await check();await f.leave('owner');await check();
+ assert.equal((await f.listed())[0].held,true);
+ await f.join(owner,'host','owner-returns');
+ assert.equal((await dir('listing',{listed:false})).status,200);
+ await f.leave('owner-returns');
+ assert.equal((await f.ping('paired')).statusCode,200);
+ assert.deepEqual(await f.listed(),[]);
+ assert.equal((await open()).deviceId,deviceId);
+});
