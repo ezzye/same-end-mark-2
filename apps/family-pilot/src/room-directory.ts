@@ -76,14 +76,14 @@ function roomMetadata(room: ListedRoom, followed = false, reminded = false) {
 
 const directoryCopy={
  ask:'Ask to join',asked:'Asked to join',send:'Send to the host',
- how:'The host can let you in on this page, or send you the room link by WhatsApp, text or email.',
+ how:'',
  follow:'Ask to follow',followAsked:'Asked to follow',join:'Join room',joining:'Joining…',
- followHow:(host:string)=>`If ${host} accepts, you can join their rooms with one press while they’re hosting or someone is keeping their lasting page.`,
- followUnavailable:'The sharer needs to reopen and update this room before you can ask to follow. You can also ask them for an invitation.',
+ followHow:(host:string)=>`Follow ${host}`,
+ followUnavailable:'Invitation required.',
  followed:(host:string)=>`You follow ${host} now.`,
  hosting:'You are hosting a room. Leave it to join this one.',own:'Back to your room',
  name:'Your nickname',note:'A note or how to reach you (optional)',
- waiting:'Sent. Check your join requests here.',
+ waiting:'Request sent.',
  keepOpen:'Sent. This browser could not save the request. Keep this tab open.',
 } as const;
 type RequestStatus =
@@ -193,7 +193,7 @@ export function mountRoomDirectory({request,host,join,ready=()=>true,canEnter=()
   if(!ready())throw Error('The room service is not ready. Try again.');
   const allowed=!automatic||!canAutoJoin||await canAutoJoin(room.roomId);
   if(approvalEntry()||generation!==entryGeneration||location.href!==route||!canEnter()||!roomIsOpen(room))return;
-  if(!allowed){el('directory-status').textContent='Join this room below.';status.textContent='';return}
+  if(!allowed){el('directory-status').textContent='';status.textContent='';return}
   await join(href,room.title);status.textContent=''}catch(e){status.textContent=(e as Error).message||'This room could not be opened.'}}
  let lastReview='',reviewRevision=0,reviewEpoch=0;
  let reviewHost:Host|null=null,lastWaiting=0;
@@ -535,13 +535,15 @@ export function mountRoomDirectory({request,host,join,ready=()=>true,canEnter=()
    else if(route.kind==='target'&&!target)status.textContent=rooms.length
      ?'This room is no longer listed. Choose another room.':'This room is no longer listed. No rooms are listed right now.';
    else if(target?.availability&&!approvalEntry())status.textContent=directoryAvailabilityLabel(target.availability)+'.';
-   else if(target)status.textContent=roomHref(target)
-     ?openedTarget===target.roomId?'Join this room below.':'Opening this room…'
-     :followsOwner(target.roomId)?'Join this room below.':owners.has(target.roomId)?'Ask to follow the sharer below.':
-      approvalEntry()?'This room needs the sharer’s approval.':'Request an invitation below. The host of this room approves each visitor.';
-   else status.textContent=rooms.length
-     ?rooms.length+' room'+(rooms.length===1?'':'s')+' listed.'
-     :'No rooms listed right now. Have a room link? Open it below.';
+   else if(target)status.textContent=roomHref(target)&&openedTarget!==target.roomId?'Opening this room…':'';
+   else {
+    // Announce refresh results without repeating the grid as a visible instruction.
+    const count=rooms.length?rooms.length+' room'+(rooms.length===1?'':'s')+' listed.':'No rooms listed.';
+    if(status.textContent!==count){
+     const summary=node('span',count);summary.className='directory-count';
+     status.textContent='';status.append(summary);
+    }
+   }
    if (visibleRooms.size) {
     updateVisibleRooms(rooms,target);
     for (const room of rooms) updateAsk(room.roomId);
@@ -621,7 +623,6 @@ export function mountRoomDirectory({request,host,join,ready=()=>true,canEnter=()
    card.append(node('p',directoryCopy.followUnavailable));
    return card;
   }
-  if(room.availability==='host-away'&&!followsOwner(room.roomId))card.append(node('p','The sharer can review your request when they return.'));
   card.append(requestToJoin(room));
   return card;
  }

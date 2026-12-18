@@ -34,6 +34,8 @@ try{
  const name=owner.getByLabel('Room name');
  assert(await name.isVisible(),'the room name is asked for beside the start buttons');
  await name.fill('Spain v England');
+ await owner.locator('.se-setup summary').click();
+ await owner.locator('#entry-undertaking').check();
  await owner.locator('#entry-public').check();
  await owner.locator('#entry-cover').check();
  await owner.locator('#start-chat').click();

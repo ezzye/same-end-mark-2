@@ -50,6 +50,13 @@ export function createSitePages(options:{
         const link = line.querySelector<HTMLAnchorElement>('.site-contact-link');
         if (link && contact) { link.href = 'mailto:' + contact; link.textContent = contact; }
       }
+      // Only offer feedback after participating. No invitation, room title or browser data in the draft.
+      const feedback=typeof document!=='undefined'?document.getElementById?.('room-feedback') as HTMLAnchorElement|null:null;
+      if(feedback){
+        feedback.hidden=!contact;
+        if(contact)feedback.href='mailto:'+encodeURIComponent(contact).replace('%40','@')+'?subject=Same%20End%20feedback';
+        else feedback.removeAttribute?.('href');
+      }
       options.ownerLink.hidden = config.ownerPage !== 1;
       const line = companyLine(config.company);
       if (typeof document !== 'undefined') for (const place of document.querySelectorAll?.<HTMLElement>('.site-company') ?? []) {

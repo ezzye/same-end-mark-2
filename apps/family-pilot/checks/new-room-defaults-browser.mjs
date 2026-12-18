@@ -15,6 +15,9 @@ try {
  for(const id of ['entry-score','entry-transcript','entry-commentary','entry-captions','cloud-ladder-enabled','entry-cloud','independent-audio'])assert.equal(await host.locator('#'+id).isChecked(),true,id+' defaults on');
  for(const id of ['entry-undertaking','entry-public','entry-export','clip-export-opt-in'])assert.equal(await host.locator('#'+id).isChecked(),false,id+' defaults off');
  for(const id of ['entry-public','entry-export'])assert.equal(await host.locator('#'+id).isDisabled(),true,id+' waits for the undertaking');
+ assert.equal(await host.locator('#entry-undertakings').isHidden(),true);
+ assert.equal(await host.locator('#access-badge').innerText(),'Private');
+ await host.locator('.se-setup summary').click();
  assert.equal(await host.locator('#entry-undertakings').isHidden(),false);
  assert.equal(await host.locator('#entry-graphic,#graphic-reading-options').count(),0);
 

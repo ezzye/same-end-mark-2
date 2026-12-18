@@ -45,6 +45,7 @@ try{
  }
  const host=await peer(true);
  await host.fill('#entry-room-name','Selected post link check');
+ await host.locator('.se-setup summary').click();
  await host.check('#entry-undertaking');
  await host.click('#start-chat');
  await host.waitForFunction(()=>!!document.querySelector('#invite-output')?.value&&!document.body.classList.contains('room-private'));
