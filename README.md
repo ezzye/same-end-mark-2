@@ -18,6 +18,8 @@ To share the challenge publicly, post [sameend.com](https://www.sameend.com/). [
 
 Use the magnifying glass to [search listed rooms](https://www.sameend.com/rooms/) by name, host or topic. Click the title for a public link or **Open room** to see your entry options. A public listing can appear in web search. Posts and private invitations stay out of the search page.
 
+In the [local football preview](apps/family-pilot/docs/football-guide.md), choose **TV guide** on Home to find a match. Pick a broadcast country and use **Filters** to set the kick-off time zone separately. Expand a match to compare channels. Scores start hidden.
+
 ## Try it with a friend
 
 1. Enter a room name and choose **Start a room**. Type a name or social handle in **Invite someone** if you want a label. Use **Copy room link** or **Share room** once per person. Send each link privately.

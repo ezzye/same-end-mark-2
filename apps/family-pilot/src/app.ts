@@ -28,6 +28,7 @@ import {createRoomIceConfig,currentIceServers} from './ice-config';
 import {createManifestDiscovery} from './manifest-discovery';
 import {clipStartupMode,type ClipStartupMode} from './clip-startup-mode';
 
+import {mountFootballGuide} from './football-guide';
 import {mountSampleRoom} from './sample-room';
 import {createUnifiedEntry} from './unified-entry';
 import {createRoomShellView} from './room-shell-view';
@@ -4097,13 +4098,24 @@ function sampleDeliveryHealth(){
  $('delivery-suggestion').classList.toggle('hidden',health.state!=='Low and shrinking buffer');
 }
 const unifiedEntry=createUnifiedEntry();
-const sampleRoom=mountSampleRoom({start(){
- if(role||uiBusy)return;
- unifiedEntry.start();
+function prepareRoomName(title?:string) {
+ if(role||uiBusy)return false;
  const input=$<HTMLInputElement>('entry-room-name');
+ if(title && input.value.trim() && input.value!==title)return false;
+ if(title){
+  input.value=title.slice(0,input.maxLength);
+  input.dispatchEvent(new Event('input',{bubbles:true}));
+ }
+ unifiedEntry.start();
  input.focus({preventScroll:true});
  input.scrollIntoView({block:'center'});
-}});
+ return true;
+}
+const sampleRoom=mountSampleRoom({start:()=>{prepareRoomName()}});
+mountFootballGuide({
+ origin:controlOrigin, setup:prepareRoomName,
+ canHost:()=>!role && !!document.getElementById('entry-room-name')?.getClientRects().length,
+});
 
 const appTabs = createAppTabs({
  nav: $('se-tabs'), status: $('se-tabs-status'), badge: $('people-waiting'),

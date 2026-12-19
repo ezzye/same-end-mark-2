@@ -159,6 +159,12 @@ if holder_lookup is not None:
  assert holder_lookup in ('0','1'), 'Invalid holder lookup setting'
  params.append({'ParameterKey':'HolderLookupEnabled','ParameterValue':holder_lookup})
 elif 'HolderLookupEnabled' in previous: params.append({'ParameterKey':'HolderLookupEnabled','UsePreviousValue':True})
+# No live provider or new account is enabled implicitly. An empty value removes a previous source.
+for name,env in [('FootballFeed','PILOT_FOOTBALL_FEED'),('FootballWorldKey','PILOT_FOOTBALL_WORLD_KEY'),
+                 ('FootballScoreboard','PILOT_FOOTBALL_ESPN')]:
+ value=os.environ.get(env)
+ if value is not None: params.append({'ParameterKey':name,'ParameterValue':value})
+ elif name in previous: params.append({'ParameterKey':name,'UsePreviousValue':True})
 policy=os.environ.get('PILOT_DELIVERY_POLICY_JSON')
 if policy is not None:
  assert len(policy)<=2048, 'Delivery policy exceeds size limit'

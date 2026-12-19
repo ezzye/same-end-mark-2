@@ -1,3 +1,5 @@
+import {FOOTBALL_PATH} from './football-fixture.mjs';
+import {configuredFootball, footballReply} from './infra/football-guide.mjs';
 import {makePageRequestMutation} from './infra/page-directory-requests.mjs';
 import {pageDirectoryKey,pageFollowersKey,directoryState,restoreDirectory,offlinePage} from './infra/page-directory-state.mjs';
 import {PAGE_ENDPOINT,makePageCoordinator,pageKey} from './infra/page-coordinator.mjs';
@@ -89,6 +91,7 @@ export function validSignalV2(data){
 }
 
 export function createControlServer(options={}){
+ const footballGuide=options.footballGuide ?? configuredFootball(process.env);
  const rooms=new Map();
  const mediaLadder=createMediaLadderService({configuration:options.mediaLadder,getRoom:async id=>rooms.get(id)});
  const expiredRoomLinks=new Map();
@@ -307,6 +310,12 @@ export function createControlServer(options={}){
    if(storageFailed)return reply(res,503,{error:'Local room storage unavailable'});
    if(!allowed(req))return reply(res,403,{error:'Origin denied'});
    const url=new URL(req.url,'http://localhost');
+   if(url.pathname===FOOTBALL_PATH && req.method==='GET'){
+    const result=await footballReply(footballGuide,url.search.slice(1),req.headers);
+    res.writeHead(result.status,{...security,...result.headers});
+    res.end(result.body);
+    return;
+   }
    const coverRoute=url.pathname===DIRECTORY_COVER_PATH;
    if(coverRoute&&req.method==='GET'){
     const cover=await directory.readCover(url.searchParams.get('roomId'),url.searchParams.get('revision'));

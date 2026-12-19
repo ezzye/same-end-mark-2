@@ -11,6 +11,15 @@ test('public HTML distinguishes release, local preview and legacy pages',async()
  assert(!renderPagesIndex(options).includes('same-end-source-commit'));
  assert.throws(()=>renderPagesIndex({...options,sourceCommit:'<unsafe>'}),/Invalid source commit/);
 });
+test('public checks allow only a single near-term football date on the coordinator',()=>{
+ const spec={frontendOrigin:'https://www.sameend.com',controlOrigin:control,assetPaths:['/']};
+ const path='/api/football-guide?date='+new Date().toISOString().slice(0,10);
+ assert(allowedPublicRequest(spec,control+path,'GET'));
+ assert(!allowedPublicRequest(spec,control+path,'POST'));
+ assert(!allowedPublicRequest(spec,spec.frontendOrigin+path,'GET'));
+ assert(!allowedPublicRequest(spec,control+path+'&q=team','GET'));
+ assert(!allowedPublicRequest(spec,control+'/api/football-guide?date=2000-01-01','GET'));
+});
 test('directory metadata stays on the coordinator with a narrow preflight',()=>{
  const spec={frontendOrigin:'https://www.sameend.com',controlOrigin:control,assetPaths:['/']};
  assert.equal(allowedPublicRequest(spec,control+'/api/screen-reading','POST'),false);

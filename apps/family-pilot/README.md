@@ -6,6 +6,10 @@ Browser publishers capture a user-selected tab/screen with optional shared audio
 
 This is a limited pilot profile, not the fully qualified Mark 2 baseline. See [the pilot profile decision](../../docs/decisions/007-family-pilot.md). Qualification claims are configuration-specific; failed tests are retained. A public URL or a successful ICE connection alone is not playback evidence.
 
+## Football on TV
+
+After building, run `npm run preview:football` and open the [local guide](http://127.0.0.1:4180/?guide=football). See [Football on TV](docs/football-guide.md) for coverage, live scores, the hosted feed format and production settings.
+
 ## Sharing Goal or Save
 
 Open [Home with a campaign tag](https://www.sameend.com/?utm_source=matchday) or [compare a prediction](https://www.sameend.com/?utm_source=matchday&fbclid=sample#kick=save). The sample reads recognised tracking names locally. A reshare starts from the fixed public address and adds just the new prediction. [Link handling and tests](../../docs/verification/social-challenge-links-20261219.md) cover both versions of the challenge and the boundary with room entry.

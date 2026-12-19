@@ -1,3 +1,5 @@
+import {FOOTBALL_PATH} from '../football-fixture.mjs';
+import {configuredFootball, footballReply} from './football-guide.mjs';
 import {makePageRequestMutation} from './page-directory-requests.mjs';
 import {pageDirectoryKey,pageInboxKey,pageFollowersKey,listedPageId,directoryState,restoreDirectory,offlinePage} from './page-directory-state.mjs';
 import {PAGE_ENDPOINT,makePageCoordinator,pageKey} from './page-coordinator.mjs';
@@ -56,13 +58,14 @@ const ROOM_CAS_ATTEMPTS=32;
 const durableDirectoryActions=new Set(['undertakings','pair-create','pair-revoke','pair-stop','invite-create','invite-adopt','direct-create','direct-revoke','direct-enable','room-title','follow-question','listing','followers','viewer-auth']);
 
 // Storage contract supports optimistic, multi-item compare-and-swap; tests inject a memory implementation.
-export function makeAdapter({store,post,disconnect,secret,signalUrl,holderLookup=false,probeConnection,iceServers=[],turnProvider,now=()=>Date.now(),readAsset,readTranscriptionAsset,readFontAsset,commentary,programmeTranscriptionMode,programmeLookup,additionalFrontendOrigins=[],publicCreation=false,publicIdentitySecret,deliveryPolicy,audioDeliveryPolicy,renditionAssets,previousRenditionAsset,mediaLadder:mediaLadderConfiguration,logAdmission=entry=>console.log(JSON.stringify(entry)),pushRelay,ownerKey,reportAlert,contact,company,webSource}={}){
+export function makeAdapter({store,post,disconnect,secret,signalUrl,footballGuide,holderLookup=false,probeConnection,iceServers=[],turnProvider,now=()=>Date.now(),readAsset,readTranscriptionAsset,readFontAsset,commentary,programmeTranscriptionMode,programmeLookup,additionalFrontendOrigins=[],publicCreation=false,publicIdentitySecret,deliveryPolicy,audioDeliveryPolicy,renditionAssets,previousRenditionAsset,mediaLadder:mediaLadderConfiguration,logAdmission=entry=>console.log(JSON.stringify(entry)),pushRelay,ownerKey,reportAlert,contact,company,webSource}={}){
  deliveryPolicy=deliveryPolicy===undefined?deliverySettingsFromJson(process.env.PILOT_DELIVERY_POLICY_JSON):deliverySettings(deliveryPolicy);
  audioDeliveryPolicy=audioDeliveryPolicy===undefined?audioDeliverySettingsFromJson(process.env.PILOT_AUDIO_DELIVERY_POLICY_JSON):audioDeliverySettings(audioDeliveryPolicy);
  if(!store||!post||!disconnect||typeof secret!=='string'||secret.length<32||!/^wss:\/\//.test(signalUrl||''))throw Error('Invalid coordinator configuration');
  if(publicCreation&&publicIdentitySecret===secret)throw Error('Public identity secret must be independent');
  const admission=makePublicAdmission({enabled:publicCreation,secret:publicIdentitySecret});
  const allowedOrigins=parseFrontendOrigins(additionalFrontendOrigins);
+ const football=footballGuide ?? configuredFootball(process.env,now);
  const secretHash=hash(secret);
  // Older cached pages require these historical wire values to recognise the coordinator.
  const ai=commentary&&typeof commentary.url==='string'&&/^https:\/\/[a-z0-9]+\.lambda-url\.eu-west-1\.on\.aws\/$/.test(commentary.url)?{available:commentary.available===true,url:commentary.url,requestPolicy:'unmetered',intervalMs:30000,maxRequests:240,editor:1,...(commentary.available===true?{richerFeed:1,reports:1,summaries:1}:{})}:undefined;
@@ -378,10 +381,17 @@ export function makeAdapter({store,post,disconnect,secret,signalUrl,holderLookup
   if((method==='POST'||method==='OPTIONS')&&!trusted)return answer(403,{error:'Origin required'});
   if(method==='OPTIONS'){
    const requested=String(h['access-control-request-headers']||'').toLowerCase().split(',').map(x=>x.trim()).filter(Boolean), requestedMethod=h['access-control-request-method'];
-   const route=(['/api/config','/api/directory',DIRECTORY_COVER_PATH].includes(path)&&requestedMethod==='GET')||([PAGE_ENDPOINT,'/api/rooms','/api/pilot-rooms','/api/socket-ticket','/api/directory','/api/programme-listing',WEB_SOURCE_PATH,DIRECTORY_COVER_PATH].includes(path)&&requestedMethod==='POST');
+   const route=(['/api/config','/api/directory',DIRECTORY_COVER_PATH,FOOTBALL_PATH].includes(path)&&requestedMethod==='GET')||([PAGE_ENDPOINT,'/api/rooms','/api/pilot-rooms','/api/socket-ticket','/api/directory','/api/programme-listing',WEB_SOURCE_PATH,DIRECTORY_COVER_PATH].includes(path)&&requestedMethod==='POST');
    const validHeaders=requestedMethod==='GET'?requested.length===0:requested.every(x=>['content-type','x-create-key'].includes(x))&&([PAGE_ENDPOINT,'/api/rooms','/api/pilot-rooms'].includes(path)||!requested.includes('x-create-key'));
    if(!route||!validHeaders)return answer(403,{error:'Preflight denied'});
    return answer(204,'',{'Access-Control-Allow-Methods':requestedMethod,'Access-Control-Allow-Headers':[PAGE_ENDPOINT,'/api/rooms','/api/pilot-rooms'].includes(path)?'content-type, x-create-key':'content-type','Access-Control-Max-Age':'300'});
+  }
+  if(path===FOOTBALL_PATH&&method==='GET'){
+   const query=event.rawQueryString ?? new URLSearchParams(event.queryStringParameters ?? {}).toString();
+   const result=await footballReply(football,query,h,now());
+   const encoded=result.headers['Content-Encoding']==='gzip';
+   const body=result.body.toString(encoded?'base64':'utf8');
+   return {...answer(result.status,body,result.headers),isBase64Encoded:encoded};
   }
   if(path===DIRECTORY_COVER_PATH&&method==='GET'){
    const {roomId,revision}=event.queryStringParameters??{};

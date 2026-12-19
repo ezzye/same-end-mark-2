@@ -53,6 +53,26 @@
       "Default": "[]",
       "Description": "JSON array of up to eight exact HTTPS frontend origins."
     },
+    "FootballFeed": {
+      "Type": "String",
+      "Default": "",
+      "MaxLength": 512,
+      "AllowedPattern": "(|https://[^@?# ]+)",
+      "Description": "Optional operator-approved HTTPS endpoint for the daily text guide."
+    },
+    "FootballWorldKey": {
+      "Type": "String",
+      "Default": "",
+      "MaxLength": 256,
+      "NoEcho": true,
+      "Description": "Optional server-only World Sports API key for UK and Irish football listings."
+    },
+    "FootballScoreboard": {
+      "Type": "String",
+      "Default": "0",
+      "AllowedValues": ["0", "1"],
+      "Description": "Use ESPN football results and region-tagged channels only where authorised."
+    },
     "PublicCreationEnabled": {
       "Type": "String",
       "Default": "false",
@@ -490,6 +510,15 @@
             },
             "WS_ENDPOINT": {
               "Fn::Sub": "https://${WsApi}.execute-api.${AWS::Region}.${AWS::URLSuffix}/pilot"
+            },
+            "PILOT_FOOTBALL_FEED": {
+              "Ref": "FootballFeed"
+            },
+            "PILOT_FOOTBALL_WORLD_KEY": {
+              "Ref": "FootballWorldKey"
+            },
+            "PILOT_FOOTBALL_ESPN": {
+              "Ref": "FootballScoreboard"
             },
             "PILOT_HOLDER_LOOKUP": {
               "Ref": "HolderLookupEnabled"

@@ -7,6 +7,8 @@
     "postinstall": "node scripts/patch-mediabunny.mjs",
     "build": "node build.mjs",
     "start": "node server.mjs",
+    "preview:football": "node scripts/preview-football.mjs",
+    "test:football": "node --test checks/football-guide.test.mjs && node checks/football-guide-browser.mjs",
     "keep:device": "node scripts/keep-device.mjs",
     "test:devices": "node checks/room-device-choice-browser.mjs && node checks/room-devices-browser.mjs && node checks/room-devices-browser.mjs --headless-device",
     "check": "tsc --noEmit",

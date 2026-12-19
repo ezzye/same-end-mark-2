@@ -1,4 +1,5 @@
 import {readApplicationNotices} from '../dependency-notices.mjs';
+import {FOOTBALL_PATH,validDay} from '../football-fixture.mjs';
 // Public-gate adapter: locally verify a prepared static variant against source,
 // then use only these exact paths and origins for remote/browser checks.
 import {readFile} from 'node:fs/promises';
@@ -49,6 +50,8 @@ export async function publicAppAssets({base,pagesDir}={}) {
 }
 export function allowedPublicRequest(spec,url,method,headers={}){
  const u=new URL(url);if(u.hash)return false;
+ if(u.pathname===FOOTBALL_PATH)return u.origin===spec.controlOrigin&&method==='GET'&&
+  !u.username&&!u.password&&/^\?date=\d{4}-\d{2}-\d{2}$/.test(u.search)&&validDay(u.search.slice(6),Date.now());
  if(u.origin===spec.controlOrigin&&u.pathname==='/api/directory'&&u.search==='?includeAway=1'&&method==='GET')return true;
  const cover=u.origin===spec.controlOrigin&&u.pathname==='/api/directory-cover';
  if(cover&&u.search){
