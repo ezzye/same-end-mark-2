@@ -46,7 +46,7 @@ export function pairedDevices(o:{request:DeviceRequest;connected:()=>boolean;war
   const id=device.peerId,heard=id?receipts.get(id):undefined;
   if(!o.connected()||failed)return 'Checking connection';
   if(!id)return 'Offline';
-  if(!o.peer(id)||!heard||Date.now()-heard.time>25_000)return 'Connecting';
+  if(!o.peer(id)||!heard||Date.now()<heard.time||Date.now()-heard.time>=18_000)return 'Connecting';
   if(!latest||heard.copy.head!==latest.head||heard.copy.total!==latest.total)return 'Updating';
   return copyStatus(heard.copy);
  }
@@ -77,18 +77,18 @@ export function pairedDevices(o:{request:DeviceRequest;connected:()=>boolean;war
     row.append(info,remove);list.append(row);
    }
    const sub=row.querySelector('small')!,words=status(d);
-   sub.dataset.state=words.startsWith('Ready')?'ready':'waiting';
+   sub.dataset.state=words.startsWith('Online')?'online':'waiting';
    if(sub.textContent!==words)sub.textContent=words;
   }
   if(!sheet.open||!offer)return;
   const paired=active.find(d=>d.deviceId===offer!.deviceId);
   if(paired){
-   const words=status(paired),ready=words.startsWith('Ready');
+   const words=status(paired),online=words.startsWith('Online');
    resetLink();title.textContent=deviceName(paired.deviceId)+' paired';
-   if(ready)mark?.removeAttribute('hidden');else mark?.setAttribute('hidden','');
+   if(online)mark?.removeAttribute('hidden');else mark?.setAttribute('hidden','');
    close.textContent='Done';
-   const description=ready?words+' · Keep that device awake.':words;
-   state.dataset.state=ready?'ready':'waiting';
+   const description=online?words+' · Keep that device awake.':words;
+   state.dataset.state=online?'online':'waiting';
    if(state.textContent!==description)state.textContent=description;
   }else if(Date.now()>=offer.untilMs||!failed&&checkedAt&&!devices.some(d=>d.deviceId===offer!.deviceId)){
    resetLink();title.textContent='Code expired';state.textContent='Start again for a new code.';close.textContent='Close';
@@ -127,14 +127,19 @@ export function pairedDevices(o:{request:DeviceRequest;connected:()=>boolean;war
    finish();page=next;latest=undefined;devices=[];receipts.clear();checkedAt=0;failed=false;
    list.replaceChildren();start.hidden=!next?.hostToken;
   },
+  interrupted(){
+   receipts.clear();checkedAt=0;latest=undefined;
+   if(page?.hostToken)render();
+  },
+  forget(id:string){if(receipts.delete(id))render();},
   receipt(id:string,copy:RoomCopy){
-   if(!page?.hostToken||!o.peer(id))return;
+   if(!page?.hostToken||!o.connected()||!o.peer(id))return;
    receipts.set(id,{time:Date.now(),copy});render();
   },
   tick(local:RoomCopy|undefined,expanded:boolean){
    latest=local;
    if(!page?.hostToken)return;
-   for(const [id,receipt] of receipts)if(!o.peer(id)||Date.now()-receipt.time>25_000)receipts.delete(id);
+   for(const [id,receipt] of receipts)if(!o.peer(id)||Date.now()<receipt.time||Date.now()-receipt.time>=18_000)receipts.delete(id);
    if(sheet.open||expanded){render();void refresh();}
   },
   opening:()=>sheet.open,

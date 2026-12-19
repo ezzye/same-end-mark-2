@@ -25,6 +25,7 @@ type Options=StoryAccess & SavedShareHooks & {
   controlOrigin:string; engine:()=>PeerEngine|undefined;peers:()=>string[];ownerPeer:()=>string|undefined;copyIdentity:()=>string;send:(id:string,raw:string)=>boolean;
   forwarding:()=>boolean;storage:()=>boolean;valid:()=>boolean;render:()=>void;preserveReading?:(change:()=>void)=>void;
   receipt?:(peer:string,copy:RoomCopy)=>void;
+  visitorReply?:(peer:string,head:string,id:string)=>void;
   automaticAsset?:(entry:PageEntry)=>boolean;
   holdBackgroundMedia?:()=>boolean;
   holdBackgroundVideo?:()=>boolean;
@@ -368,12 +369,13 @@ export function mountKeptPage(o:Options){
       const copy=await check(shown,current,hiddenHere);
       if(!copy||!current())return;
       if(!isOwner&&!o.forwarding())copy.paused=true;
-      if(page.deviceId&&page.keeping)boundReplica?.receipt(copy);
       return copy;
     };
     boundReplica=replica=createKeptPageReplica({roomId:page.roomId,sourceKey:page.sourceKey,engine,store,readHead:head,
       current:active,send:o.send,canServe:()=>active()&&(isOwner||o.forwarding()),canReceive:()=>active(),
-      receipt:isOwner?o.receipt:undefined,
+      receipt:isOwner?o.receipt:undefined,visitorReply:o.visitorReply,
+      channelOpen:peer=>!!o.engine()?.pageChannelOpen?.(peer),
+      reading:()=>!isOwner&&!page.deviceId&&!page.keeping,
       isOwnerPeer:peer=>o.ownerPeer()===peer,copyIdentity:o.copyIdentity,
       automaticAsset:o.automaticAsset,holdBackgroundMedia:o.holdBackgroundMedia,holdBackgroundVideo:o.holdBackgroundVideo,fullReplica:()=>isOwner||((keeper||!!page.keeping&&persist)&&o.forwarding()),
       keepEntry:ownChoices&&persist?entry=>localKeep.kept(room,entry.id):undefined,
@@ -499,6 +501,8 @@ export function mountKeptPage(o:Options){
     heldRows.hold(shown.id,element,shown.words);return true;
   }
   return {copyStatus:()=>measure?.(),
+    receipt:(copy:RoomCopy)=>replica?.receipt(copy),
+    probeVisitor:(peer:string,head:string,id:string)=>!!replica?.probeVisitor(peer,head,id),
     async keepChanged(){await refreshChoices?.();await replica?.refresh();},
     get replica(){return peers;},get pictureShare(){return view?.pictureShare;},offers,purgeGuest,record,share,
     canSendContribution:(peer:string,frame:Parameters<NonNullable<typeof contributions>['canSend']>[1])=>contributions?.canSend(peer,frame)??false,

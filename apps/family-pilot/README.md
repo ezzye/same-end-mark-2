@@ -16,9 +16,9 @@ This is a limited pilot profile, not the fully qualified Mark 2 baseline. See [t
 
 ## Keep a room at the edge
 
-Use [Keep room](../../docs/edge-room-keeping.md) in an ordinary room. Choose **Pair another device** for an independent copy, wait for **Ready** beside that device and leave it awake and connected. The owner may then close their browser. The original browser profile holds the owner key. **Remove** ends the other device’s grant.
+Use [Keep room](../../docs/edge-room-keeping.md) in an ordinary room. Choose **Pair another device** for an independent copy, wait for **Online** and the correct count beside that device and leave it awake and connected. The owner may then close their browser. The original browser profile holds the owner key. **Remove** ends the other device’s grant.
 
-Developers can run `npm run keep:device` on an always-on computer with Chrome and the installed dependencies. Paste the one-use pairing link only at the hidden prompt. This launches a dedicated profile against the live site. See [ADR-152](../../docs/decisions/152-keeping-and-pairing.md) and the [playback test procedure](../../docs/verification/room-devices-20261218.md). Use `npm run test:devices` with Chrome and FFmpeg for the local checks.
+Developers can run `npm run keep:device` on an always-on computer with Chrome and the installed dependencies. Paste the one-use pairing link only at the hidden prompt. This launches a dedicated profile against the live site. See [ADR-152](../../docs/decisions/152-keeping-and-pairing.md) and the [playback test procedure](../../docs/verification/room-devices-20261218.md). Use `npm run test:devices` with Chrome and FFmpeg for the local checks. Run `node checks/room-devices-browser.mjs --silent-wake` for the [connection and visitor test](../../docs/verification/keeper-recovery-20261219.md).
 
 ## Current alpha homepage
 

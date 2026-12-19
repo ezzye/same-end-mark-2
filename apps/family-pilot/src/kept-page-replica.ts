@@ -9,6 +9,9 @@ import {CHUNK,LIMIT,MANIFEST_LIMIT,chunkScope,seal,unseal,validDescriptor,validT
 
 type Options={roomId:string;sourceKey:string;engine:ObjectEngine;store:PageStore;readHead:()=>Promise<PageHead|null>;
   receipt?:(peer:string,copy:RoomCopy)=>void;
+  reading?:()=>boolean;
+  channelOpen?:(peer:string)=>boolean;
+  visitorReply?:(peer:string,head:string,id:string)=>void;
   isOwnerPeer?:(peer:string)=>boolean;copyIdentity?:()=>string;
   keepEntry?:(entry:PageEntry)=>boolean;skipEntry?:(entry:PageEntry)=>boolean;
   automaticAsset?:(entry:PageEntry)=>boolean;holdBackgroundMedia?:()=>boolean;holdBackgroundVideo?:()=>boolean;availabilityChanged?:()=>void;fullReplica?:()=>boolean;holdMs?:number;canServe:()=>boolean;canReceive:()=>boolean;unavailable?:(kind:'waiting'|'gone')=>void;current:()=>boolean;send:(peer:string,raw:string)=>boolean;changed:(page:PageManifest|null)=>void};
@@ -30,6 +33,7 @@ function rotateClipParts(parts:readonly string[],peer:string){
 }
 export type PageReplica=ReturnType<typeof createKeptPageReplica>;
 export function createKeptPageReplica(o:Options) {
+  const answered=new Map<string,number>();
   const peers=new Set<string>(),willing=new Set<string>(),busy=new Map<string,number>();
   const grants=new Map<string,Grant>(),offers=new Map<string,string>(),rates=new Map<string,{start:number;n:number}>();
   const assetHints=new Map<string,Set<string>>(),pendingAssetHints=new Set<string>();
@@ -590,7 +594,7 @@ export function createKeptPageReplica(o:Options) {
   }
   function ready(peer:string){peers.add(peer);send(peer,{op:'hello'});}
   function forget(peer:string){
-    peers.delete(peer);willing.delete(peer);assetHints.delete(peer);negative.forget(peer);scheduleNegativeRetry();const wasOffering=offers.delete(peer);rates.delete(peer);backgroundRate.delete(peer);
+    answered.delete(peer);peers.delete(peer);willing.delete(peer);assetHints.delete(peer);negative.forget(peer);scheduleNegativeRetry();const wasOffering=offers.delete(peer);rates.delete(peer);backgroundRate.delete(peer);
     transfers.get(peer)?.controller.abort();transfers.delete(peer);
     if(live()&&wasOffering){supplierChanged();o.availabilityChanged?.();}
     for(const [id,r] of replies)if(r.peer===peer){replies.delete(id);r.no(Error('Page peer left'));}
@@ -602,6 +606,20 @@ export function createKeptPageReplica(o:Options) {
     if(m?.type!==type)return false;
     const now=Date.now(),rate=rates.get(peer);
     if(!rate||now-rate.start>=1000)rates.set(peer,{start:now,n:1});else if(++rate.n>64)return true;
+    // An ordinary reader confirms only the signed revision it actually has.
+    // This exchanges no invitation, content, admission rights or stored data.
+    if(m.op==='visit'||m.op==='visited'){
+      if(!willing.has(peer)||!o.channelOpen?.(peer)||!isCurrentHead(visiblePage)||visiblePage?.hash!==m.head||
+         !epochHash(m.head)||typeof m.id!=='string'||!/^[0-9a-f-]{36}$/.test(m.id))return true;
+      if(m.op==='visited')o.visitorReply?.(peer,m.head,m.id);
+      else if(o.reading?.()&&o.canReceive()){
+        const at=answered.get(peer);
+        if(at!==undefined&&at<=now&&now-at<1500)return true;
+        answered.set(peer,now);
+        send(peer,{op:'visited',head:m.head,id:m.id});
+      }
+      return true;
+    }
     if(m.op==='stored'){
       const copy=readReceipt(m);
       if(copy&&copy.head===cachedHead?.hash)o.receipt?.(peer,copy);
@@ -664,6 +682,10 @@ export function createKeptPageReplica(o:Options) {
   doc?.addEventListener('visibilitychange',expireHold);
   doc?.defaultView?.addEventListener('pageshow',expireHold);
   return {ready,forget,receive,refresh,isCurrentHead,
+    probeVisitor(peer:string,head:string,id:string){
+      return willing.has(peer)&&!!o.channelOpen?.(peer)&&o.canServe()&&isCurrentHead(visiblePage)&&
+        visiblePage?.hash===head&&send(peer,{op:'visit',head,id});
+    },
     receipt(copy:RoomCopy){
       if(copy.head!==cachedHead?.hash)return;
       for(const peer of willing)if(o.isOwnerPeer?.(peer))send(peer,{op:'stored',...copy});

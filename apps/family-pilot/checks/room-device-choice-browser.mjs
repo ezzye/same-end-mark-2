@@ -52,7 +52,7 @@ try{
  const full=await owner.locator('#device-panel').evaluate(el=>el.scrollWidth<=el.clientWidth);
  assert.ok(full,'Keep panel is wider than its mobile viewport');
  await owner.click('#keep-local');await switchIs(owner,true);
- await owner.waitForSelector('#keep-state[data-state=ready]');
+ await owner.waitForSelector('#keep-state[data-state=online]');
  step='stop and resume membership in a second tab';
  const home=await owner.context().newPage();await home.goto(base);
  await home.waitForSelector('#manage-rooms');
@@ -95,7 +95,7 @@ try{
  await other.click('#accept-keep');
  await switchIs(other,true);assert.equal(confirmations,2);
  assert.equal(await other.evaluate(()=>localStorage.getItem('same-end.temporary-original-clips.v1')),'on');
- await owner.waitForSelector('#pair-state[data-state=ready]',{timeout:45000});
+ await owner.waitForSelector('#pair-state[data-state=online]',{timeout:45000});
  assert.equal(await other.isVisible('#pair-device'),false);
  await owner.click('#pair-close');
  await stale(available);
@@ -112,7 +112,7 @@ try{
  const sleeping=await create(mobile);
  const retired=await pairLink(owner);
  await sleeping.goto(retired);await sleeping.click('#accept-keep');
- await owner.waitForSelector('#pair-state[data-state=ready]',{timeout:45000});
+ await owner.waitForSelector('#pair-state[data-state=online]',{timeout:45000});
  await owner.click('#pair-close');
  const parked=await sleeping.context().newPage();
  await sleeping.close();
@@ -129,7 +129,7 @@ try{
  await guest.goto(invite);await guest.click('#device-chip');
  await switchIs(guest,false);assert.equal(await guest.isVisible('#pair-device'),false);
  await guest.click('#keep-local');await switchIs(guest,true);
- await guest.waitForSelector('#keep-state[data-state=ready]');
+ await guest.waitForSelector('#keep-state[data-state=online]');
  const fresh=await guest.context().newPage();await guest.close();
  await fresh.goto(base);await fresh.click('#kept-list .kept-resume');
  await fresh.click('#device-chip');await switchIs(fresh,true);

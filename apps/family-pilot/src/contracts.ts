@@ -83,6 +83,7 @@ export type LiveObjectCapacity='idle'|'reserved'|'spare'|'deep';
 export interface PeerEngine {
   connect(peerId: string, initiator: boolean): Promise<void>;
   sendChat(peerId:string,raw:string,current?:()=>boolean): boolean;
+  pageChannelOpen?(peerId:string):boolean;
   announceLiveHave?(peerId:string,descriptor:ObjectDescriptor):boolean;
   sendLiveDropped?(peerId:string,below:number):boolean;
   sendLiveHead?(peerId:string,head:unknown):boolean;

@@ -1219,7 +1219,7 @@ body:not([data-participated]) #room-feedback{display:none}
 .device-info small,#device-area p,.kept-devices p,#pair-sheet p:not(.eyebrow),#accept-pair p:not(.eyebrow){font:500 14px/1.42 var(--body);color:var(--soft);margin:5px 0}
 #device-area p:empty,.kept-devices p:empty{display:none}
 #device-area .device-info small{display:block}
-#device-area [data-state=ready],#pair-sheet [data-state=ready]{font-weight:750;color:var(--u-accent)}
+#device-area :is([data-state=ready],[data-state=online]),#pair-sheet [data-state=online]{font-weight:750;color:var(--u-accent)}
 #device-area [role=alert],#accept-pair [role=alert],#pair-sheet [role=alert]{font-weight:700;color:var(--danger,#c44832)}
 #device-area #devices-list:not(:empty){margin:10px 0}
 #device-area .device-line button,.kept-devices .device-line button{font-size:14px;padding:8px 12px}
@@ -1228,6 +1228,7 @@ body:not([data-participated]) #room-feedback{display:none}
 #device-chip{display:inline-flex;align-items:center;gap:8px;font:700 14px/1.35 var(--body);min-height:40px;padding:7px 12px;border:1px solid var(--touchline);background:var(--dugout);color:var(--floodlight);border-radius:22px}
 #device-chip:not([data-state=off]):before{content:"";background:currentColor;width:9px;height:9px;border-radius:50%}
 #device-chip[data-state=ready]:before{background:var(--u-accent)}
+#device-chip[data-state=online]:before{background:transparent;box-shadow:inset 0 0 0 2px var(--u-accent)}
 #device-panel,#pair-sheet,#accept-pair{padding:24px;width:min(390px,94vw);max-height:93dvh;border-radius:20px;color:var(--floodlight);background:var(--paper);text-align:center;border:1px solid var(--touchline);box-shadow:0 24px 80px #0004;overscroll-behavior:contain}
 #device-panel::backdrop,#pair-sheet::backdrop,#accept-pair::backdrop{background:rgba(8,17,22,.67)}
 #device-panel h2,#pair-sheet h2,#accept-pair h2{font:800 32px/1.05 var(--cond);margin:0 0 12px;color:inherit}
@@ -1451,7 +1452,7 @@ body:not([data-participated]) #room-feedback{display:none}
         <circle cx="245" cy="68" r="18" fill="#ff825e"/><path d="m236 68 6 6 12-13" stroke="#1e2c35" stroke-width="4" stroke-linecap="round" stroke-linejoin="round" fill="none"/>
       </svg>
       <h3>Leave a replay for later</h3>
-      <p>Choose <b>Keep room</b> to save posts and videos here. To close your browser, choose <b>Pair another device</b>. Scan the code with a device you trust. Wait for <b>Ready</b> and leave that tab open and awake. Visitors with access can play the saved videos while you’re away.</p>
+      <p>Choose <b>Keep room</b> to save posts and videos here. To close your browser, choose <b>Pair another device</b>. Scan the code with a device you trust. Wait for <b>Online</b> and the right saved count. Leave that tab open and awake. It shows <b>Ready</b> when a visitor connects to your saved page.</p>
     </article>
   </div>
   <details><summary>Finding rooms</summary><p><a href="/rooms/">Search listed rooms</a> by name, host or topic. A public listing can appear in web searches. Choose <b>Unlist room</b> to remove it from Same End search. Search engines may keep an older result for a while.</p><p>For an invitation, open the link or paste it into <b>Join a room</b>. A link from another member can require approval.</p></details>
