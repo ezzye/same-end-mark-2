@@ -167,6 +167,132 @@ for(const [sequence,seconds,verifiedLater,elected] of [[9,16,true,'a'],[10,18,fa
  });
 }
 
+test('a late viewer repairs a missing header once, only from the signer after verified media',async()=>{
+ const f=await fixture();
+ try{
+  const host=f.node('host',{host:true}),viewer=f.node('viewer'),attempts=[];
+  viewer.state.now=100;
+  const announce=host.engine.announceLiveHave,fetch=viewer.engine.fetch;
+  host.engine.announceLiveHave=(peer,d)=>d.sequence===0||announce(peer,d);
+  viewer.engine.fetch=(d,peers,...args)=>{
+   if(d.sequence===0)attempts.push(...peers);
+   return fetch(d,peers,...args);
+  };
+  await host.room.publish(input('init',0));
+  await host.room.publish(input('media',160));
+  f.connect('host','viewer');
+  await until(()=>viewer.room.snapshot().receivedFromHost>0);
+  assert.deepEqual(viewer.items,[]);
+  viewer.state.now+=f.config.swarm.strandedAfterSeconds*1000-1;
+  viewer.room.tick();assert.deepEqual(attempts,[]);
+  viewer.state.now+=100;viewer.room.tick();
+  await until(()=>viewer.items.includes(160));
+  assert.deepEqual(attempts,['host']);
+  assert.deepEqual(viewer.items,[0,160]);
+  assert.equal(viewer.state.waiting,null);
+  assert.equal(host.room.liveInitHash(),viewer.room.liveInitHash());
+  assert.ok(host.room.liveInitHash());
+  host.room.stop();assert.equal(host.room.liveInitHash(),undefined);
+  await until(()=>viewer.room.liveInitHash()===undefined);
+ }finally{f.close()}
+});
+
+test('a local fragment cannot prove the peer is reachable or prevent a later repair',async()=>{
+ const f=await fixture();
+ try{
+  const host=f.node('host',{host:true}),viewer=f.node('viewer');
+  viewer.state.now=100;
+  viewer.state.localCache=new Set([1]);
+  const announce=host.engine.announceLiveHave;
+  host.engine.announceLiveHave=(peer,d)=>d.sequence===0||announce(peer,d);
+  await host.room.publish(input('init',0));
+  await host.room.publish(input('media',1));
+  f.connect('host','viewer');
+  await until(()=>viewer.cache.size===1);
+  viewer.state.now+=7000;viewer.room.tick();await sleep(50);
+  assert.equal(viewer.state.waiting,'header');
+  assert.deepEqual(viewer.items,[]);
+  assert.equal(f.deliveries.some(([,,seq])=>seq===0),false,'a cached fragment must not trigger a direct request');
+  await host.room.publish(input('media',2));
+  await until(()=>viewer.items.includes(2));
+  assert.deepEqual(viewer.items,[0,1,2]);
+  assert.equal(viewer.state.waiting,null);
+ }finally{f.close()}
+});
+
+test('the next share opens with its own header and actual first sequence while the viewer stays',async()=>{
+ const f=await fixture();
+ try{
+  const host=f.node('host',{host:true}),viewer=f.node('viewer');
+  f.connect('host','viewer');
+  await host.room.publish(input('init',0));
+  await until(()=>viewer.items.includes(0));
+  const first=viewer.room.liveInitHash();
+  await host.room.publish(input('media',120));
+  await until(()=>viewer.items.includes(120));
+  assert.deepEqual(host.items,[0,120]);
+  await host.room.publish(input('init',0,2));
+  await until(()=>viewer.items.length===3);
+  assert.notEqual(viewer.room.liveInitHash(),first);
+  assert.equal(viewer.room.liveInitHash(),host.room.liveInitHash());
+  await host.room.publish(input('media',255,2));
+  await until(()=>viewer.items.includes(255));
+  assert.deepEqual(viewer.items,[0,120,0,255]);
+  assert.deepEqual(host.items,viewer.items);
+ }finally{f.close()}
+});
+
+test('an unavailable header stops useless media downloads and a later offer resumes the same visit',async()=>{
+ const f=await fixture();
+ try{
+  const host=f.node('host',{host:true}),viewer=f.node('viewer'),attempts=[];
+  viewer.state.now=100;
+  const announce=host.engine.announceLiveHave,fetch=viewer.engine.fetch;
+  host.engine.announceLiveHave=(peer,d)=>d.sequence===0||announce(peer,d);
+  let unavailable=true;
+  viewer.engine.fetch=(d,peers,...args)=>{
+   if(d.sequence===0){
+    attempts.push(...peers);
+    if(unavailable)return Promise.reject(Error('No header'));
+   }
+   return fetch(d,peers,...args);
+  };
+  await host.room.publish(input('init',0));
+  await host.room.publish(input('media',1));
+  f.connect('host','viewer');
+  await until(()=>viewer.room.snapshot().receivedFromHost>0);
+  viewer.state.now+=7000;viewer.room.tick();
+  await until(()=>attempts.length===1);
+  assert.equal(viewer.state.waiting,'header');
+  await host.room.publish(input('media',2));
+  await until(()=>viewer.room.snapshot().mediaSequence===2);
+  viewer.state.now+=8000;viewer.room.tick();
+  await sleep(150);
+  assert.deepEqual(attempts,['host']);
+  assert.equal(viewer.cache.size,1,'only the verified first fragment is held');
+  unavailable=false;
+  const header=host.cache.get(host.room.liveInitHash()).d;
+  assert.ok(announce('viewer',header));
+  await until(()=>viewer.items.includes(2));
+  assert.deepEqual(viewer.items,[0,1,2]);
+  assert.equal(viewer.state.waiting,null);
+ }finally{f.close()}
+});
+
+test('a signed head alone cannot trigger a speculative request for a missing header',async()=>{
+ const f=await fixture();
+ try{
+  const host=f.node('host',{host:true}),viewer=f.node('viewer');
+  viewer.state.now=100;
+  host.engine.announceLiveHave=()=>true;
+  await host.room.publish(input('init',0));await host.room.publish(input('media',1));
+  f.connect('host','viewer');await until(()=>viewer.room.snapshot().mediaSequence===1);
+  viewer.state.now+=10000;viewer.room.tick();await sleep(40);
+  assert.equal(viewer.state.waiting,'header');
+  assert.deepEqual(f.deliveries,[]);
+ }finally{f.close()}
+});
+
 test('a stalled cursor tries the unadvertised owner once after actual verified later bytes',async()=>{
  const f=await fixture();try{
   const {host,viewer,head,offer}=await gapFixture(f);

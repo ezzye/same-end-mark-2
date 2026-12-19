@@ -348,7 +348,9 @@ function setPictureDeliveryPriority(state?: StreamViewerSnapshot) {
  const playingHere=state?.playing===true&&!state.stalled&&!state.away&&!state.pausedByUser&&!state.breakSoundChosen&&state.breakMode!=='words';
  // A receiver can be waiting for the next signed fragment or its scheduled
  // retry with no fetch currently open. Keep that capacity ready for video.
- engine?.setLiveObjectCapacity?.(role==='host'?'idle':needsLink?'reserved':playingHere?(state.hasPlaybackReserve?'deep':'spare'):'idle');
+ // A missing decoder header leaves automatic media on hold. Let a chosen
+ // clip use idle time while the header itself still takes priority in flight.
+ engine?.setLiveObjectCapacity?.(role==='host'||state?.waitingForHeader?'idle':needsLink?'reserved':playingHere?(state.hasPlaybackReserve?'deep':'spare'):'idle');
  const holdMedia=edgeConfig.posts.holdAutomaticWhilePictureWorks&&needsLink;
  const holdVideo=edgeConfig.posts.holdAutomaticVideoWhileLive&&needsLink;
  const available=state?.available===true;
@@ -4454,6 +4456,7 @@ async function connectRoom(info:RoomConnectionInfo,newRole:'host'|'viewer',forwa
         (activeSocket.readyState===WebSocket.OPEN||interruptedRoomSockets.has(activeSocket));
       peerOptions.liveControl={yieldDuplicateSourceCopies:newRole==='host',serialServing:()=>newRole==='host'&&!!edgeRoom?.shortOfUpload(),isStreamHash:hash=>!!edgeRoom?.canServe(hash),preferredReceiver:id=>peers.get(id)?.forwarding===true,urgent:(hash,id)=>!!edgeRoom?.urgent(hash,id),defer:(hash,id)=>!!edgeRoom?.defer(hash,id),maxServing:edgeConfig.swarm.serveAtOnce,allowed:id=>current()&&peers.has(id),onReady:(id,up)=>edgeRoom?.readyPeer(id,up),onMessage:(id,msg)=>edgeRoom?.message(id,msg)};
       peerOptions.maxCacheBytes=edgeConfig.devices[edgeDevice()].cacheBytes;
+      peerOptions.liveInitHash=()=>edgeRoom?.liveInitHash();
       peerOptions.isLiveReceiveHash=hash=>!!edgeRoom?.isLiveObject(hash);
       peerOptions.isUrgentLiveReceiveHash=hash=>!!edgeRoom?.isUrgentLiveObject(hash);
       peerOptions.keepLiveRelayRequest=(hash,id)=>!!edgeRoom?.keepLiveRelayRequest(hash,id);

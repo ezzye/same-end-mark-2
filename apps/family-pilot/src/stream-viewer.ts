@@ -6,14 +6,14 @@ import {trace} from './pipeline-trace';
 import type {DeviceClass,StreamingConfig} from './streaming-config';
 import type {ObjectDescriptor,PictureRefillProgress,Playout} from './contracts';
 import {createChoiceMemory,createStreamBreak,type BreakChoice,type BreakMode} from './stream-break';
-type PictureWaitReason='gap'|'refilling'|null;
+type PictureWaitReason='header'|'gap'|'refilling'|null;
 type TransferTiming={beganMs:number;endedMs:number;remote?:boolean;fromSource?:boolean};
 type RefillReceipt={sequence:number;mediaStartMs:number;durationMs:number;beganMs:number;endedMs:number};
 const FAST_REFILL_MARGIN=1.25;
 const SINGLE_FRAGMENT_RATE_MARGIN=2;
 const DISTINCT_PIECE_INTERVAL_MS=75;
 const APPEND_HEADROOM_MS=500;
-export type StreamViewerSnapshot={available:boolean;bufferedSeconds:number;bufferTargetSeconds:number;delaySeconds:number;rung:number;suppliers:number;state:string;pausedByUser:boolean;playing:boolean;presentedFrames:number;presentedPlayback:boolean;hasPlaybackReserve:boolean;muted:boolean;networkPaused:boolean;qualityAdvice:'hold'|'lower-quality';stalled:boolean;failed:boolean;
+export type StreamViewerSnapshot={available:boolean;waitingForHeader:boolean;bufferedSeconds:number;bufferTargetSeconds:number;delaySeconds:number;rung:number;suppliers:number;state:string;pausedByUser:boolean;playing:boolean;presentedFrames:number;presentedPlayback:boolean;hasPlaybackReserve:boolean;muted:boolean;networkPaused:boolean;qualityAdvice:'hold'|'lower-quality';stalled:boolean;failed:boolean;
  /** What the viewer is doing instead of watching, if anything, and whether the page is out of sight (stream-break.ts). */
  startupReason:'ordinary'|'reserve'|null;startupReserveStarts:number;startupPlayableSeconds:number|null;startupReserveWaitMs:number|null;singleFragmentRefillAttempts:number;breakMode:BreakMode;breakSoundChosen:boolean;away:boolean;stalls:number;surpriseStops:number;warning:boolean};
 /** Feed only verified, ordered objects from one signed source epoch. Sound is muted by default. */
@@ -233,7 +233,7 @@ export function createStreamViewer(o:{element:HTMLVideoElement;config:StreamingC
  }
  const snapshot=():StreamViewerSnapshot=>{
   const seconds=buffered(),view=brk.view();
-  return {available,bufferedSeconds:seconds,bufferTargetSeconds:bufferTarget(),delaySeconds:ladder.delaySeconds(),rung:ladder.rung(),suppliers,state:ready(seconds).state,
+  return {available,waitingForHeader:waitingForPicture==='header',bufferedSeconds:seconds,bufferTargetSeconds:bufferTarget(),delaySeconds:ladder.delaySeconds(),rung:ladder.rung(),suppliers,state:ready(seconds).state,
    startupReason,startupPlayableSeconds,startupReserveWaitMs,startupReserveStarts:startupReason==='reserve'?1:0,singleFragmentRefillAttempts,pausedByUser,playing:available&&!o.element.paused&&!buffering,presentedFrames,presentedPlayback,hasPlaybackReserve:activePlayback()&&seconds>=startupBuffer&&now()-lastPresented<=o.config.fragmentSeconds*1000,
    muted:o.element.muted,networkPaused,qualityAdvice,stalled:buffering,failed:!!failure,
    breakMode:view.mode,breakSoundChosen:view.soundChosen,away:view.away,stalls:brk.counts().stalls,surpriseStops:brk.counts().surprises,warning:!!view.warning};
@@ -304,7 +304,9 @@ export function createStreamViewer(o:{element:HTMLVideoElement;config:StreamingC
   if(card){const focused=card.contains?.(document.activeElement);card.hidden=!available||!!failure||pausedByUser||!view.card;if(view.card){if(cardTitle)cardTitle.textContent=view.card.title;if(cardDetail)cardDetail.textContent=view.card.detail;}else if(focused)status.focus?.();}
   if(returnRow){returnRow.hidden=!available||!!failure||pausedByUser||!view.offerReturn;if(stayButton)stayButton.textContent=view.mode==='words'?'Stay on words':'Stay on sound';}
   let waitMessage='';
-  if(!view.away&&refilling){
+  if(!view.away&&waitingForPicture==='header'){
+   waitMessage='Reconnecting live picture…';
+  }else if(!view.away&&refilling){
    if(state.state!=='ready')waitMessage='Refilling the picture buffer from a newer part of the stream. Retrying automatically.';
    else if(!view.holdPicture)waitMessage='The picture buffer is ready. Resuming automatically.';
   }else if(!advancing&&!view.away&&state.state!=='ready'&&waitingForPicture==='gap'){
