@@ -42,6 +42,10 @@ Same End is in alpha and is for adults aged 18 and over. Tell me what you’re w
 
 ## Keeping a room open
 
+**Using a Mac with Apple silicon?** [Room Keeper 0.1.3](apps/room-keeper/README.md) includes a dependency update. You can close the app window and keep serving saved posts while your Mac stays awake. [Check the installer, update an existing copy or pair for the first time](apps/room-keeper/README.md#apple-silicon-mac--013). This build uses an ad hoc signature and has no Apple notarisation.
+
+**Using two browsers**
+
 1. Choose **Keep room** by the room name. Switch on **Keep on this device** to save a copy and get a **Resume** button on Home.
 2. To close the host browser, choose **Pair another device**. Scan with your other device or open the one-use pairing link there. Press **Keep on this device**.
 3. Wait for **Online** and the right saved count beside the new device. Leave that device awake with its tab open. Close the host browser, open a fresh visitor link in another profile and try a video. **Ready** on the keeper means a visitor has just confirmed the current page over a working peer connection. [How we check this](docs/verification/keeper-recovery-20261219.md).

@@ -1,8 +1,31 @@
 # Same End room keeper
 
-A small desktop app for a room's owner. It shows Same End in one window, keeps that window alive when it is closed, starts again when the owner logs in, and keeps the browser profile (keys, saved posts, clips) in its own folder, so the room's identity survives a restart. Viewers never need it.
+A small desktop app for a room's owner. It shows Same End in one window, keeps that window alive when it is closed, can start again when the owner logs in, and keeps the browser profile (keys, saved posts, clips) in its own folder, so the room's identity survives a restart. Viewers never need it.
 
 It is a shell around the web app, not a second client. Everything a room does is still in `apps/family-pilot`.
+
+## Apple silicon Mac · 0.1.3
+
+[Download Same End 0.1.3](https://same-end-keeper-dist-20261124.s3.eu-west-2.amazonaws.com/keeper/Same-End-Room-Keeper-0.1.3-mac-arm64.dmg) · [What changed and how to verify the build](RELEASE-0.1.3.md)
+
+The disk image is 119,713,077 bytes. Its app has an ad hoc signature. It has no Apple Developer ID or notarisation, so macOS may block it. Use a copy you trust. Compare `shasum -a 256` on the downloaded file with this value before opening it.
+
+```text
+c2497764dd8501e2f30de496eb001e51890408ec63cdd9d7a0cf18c3de05c9d3
+```
+
+**Updating from 0.1.2** — Check your saved count first. Keep another device online if you need uninterrupted access. In the menu bar choose **Check for updates…** or use [Same End](https://www.sameend.com/) → **People → Keep a room for longer**. Download the new disk image, choose **Quit and close my room**, then replace Same End in Applications and reopen it in the same Mac account. Leave the app's data and the owner's browser profile intact. An existing paired room should reopen without another code. Check **Online** and the saved count again.
+
+**Pairing for the first time**
+
+1. In the owner's browser choose **Keep room → Pair another device → Copy pairing link**. Keep the link private. It works once and expires after ten minutes.
+2. In the Mac app choose **Room → Your lasting pages**. Paste the link into **Pairing link or private invitation**, choose **Keep this room in this app**, then **Keep on this device**.
+3. On the owner’s screen check the device code, **Online** and the number saved. After adding a post, wait for that count to catch up. Keep the Mac awake and connected. Closing its app window hides it. Quitting stops service.
+4. Close the owner's browser. Open a fresh visitor invitation in a separate browser profile and try a saved video. **Ready** means a visitor is connected. After they leave the device can go back to **Online**.
+
+Use **Remove** on the owner’s device to revoke a pairing. Visitors only need a browser. A visitor invitation and a pairing link give different permissions. Never publish either one.
+
+This build targets Apple silicon. The Android download remains 0.1.1. There is no Windows download for this release.
 
 ## Window and tray
 
@@ -14,7 +37,7 @@ The native bridge is restricted to the main frame in the keeper's own window. It
 
 The default budget is 5,000,000,000 bytes of post and asset payload across rooms. The page can set it and request a retention plan. The plan uses the signed oldest-first order, removes unkept media before words, and retains shared objects while a surviving entry references them. Pruning and session removal take effect when the owner signs and commits the revised list. The renderer also checks the public coordinator head before serving over peers. Keep the Electron profile and database together when backing up a page.
 
-Use Node 24 or newer and run `npm ci`, `npx install-electron`, `npm test`, then `npm run smoke`. The smoke harness uses three Electron launches with an ephemeral profile and a loopback fixture. It verifies the signed revision, post and asset after restart, purges the page over the native bridge, then checks the deletion persisted and a sibling page still opens. Login settings are not touched. To repeat against an installer, set `KEEPER_TEST_BINARY` to the installed copy's executable before running `npm run smoke`. Native runs require an interactive desktop. Source capture stays in Chrome.
+Use Node 24 or newer and run `npm ci`, `npm exec --offline -- install-electron`, `npm test`, then `npm run smoke`. The smoke harness uses three Electron launches with an ephemeral profile and a loopback fixture. It verifies the signed revision, post and asset after restart, purges the page over the native bridge, then checks the deletion persisted and a sibling page still opens. Login settings are not touched. To repeat against an installer, set `KEEPER_TEST_BINARY` to the installed copy's executable before running `npm run smoke`. Native runs require an interactive desktop. Source capture stays in Chrome.
 
 On 22 November 2026 the source Mac arm64 Electron 45.4.1 application and its packaged app both passed the restart smoke check. Mac arm64 DMG and Windows x64 NSIS test packages built locally with publication disabled. The full Mac journey also closed the owner Chrome process, restarted the keeper from its mounted DMG, played a previously unplayed H.264/AAC clip in a fresh visitor, checked video and JPEG content hashes, and verified a returned owner’s photo removal on both devices. The first Windows native smoke verified two processes and matching page data. Its uninstaller failed the integrity check described below. The test packages have no distribution certificates or notarization. No package was published.
 
@@ -53,9 +76,9 @@ Home offers each platform after a native run and an anonymous download check of 
    {
      "installers": {
        "darwin-arm64": {
-         "version": "0.1.2",
-         "file": "Same-End-Room-Keeper-0.1.2-mac-arm64.dmg",
-         "sha256": "<64 lower-case hexadecimal characters from the tested DMG>"
+         "version": "0.1.3",
+         "file": "Same-End-Room-Keeper-0.1.3-mac-arm64.dmg",
+         "sha256": "c2497764dd8501e2f30de496eb001e51890408ec63cdd9d7a0cf18c3de05c9d3"
        }
      }
    }

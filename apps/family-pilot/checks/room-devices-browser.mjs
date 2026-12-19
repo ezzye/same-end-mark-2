@@ -8,6 +8,7 @@ import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {setTimeout as wait} from 'node:timers/promises';
 import {chromium} from 'playwright';
+import {desktopKeeper} from './desktop-keeper-browser.mjs';
 import {runKeeper} from '../scripts/keep-device.mjs';
 import {createControlServer} from '../server.mjs';
 import {openRoomSettings} from './room-settings-browser-controls.mjs';
@@ -25,7 +26,10 @@ assert(!epochSeconds||!release&&!outage&&!minutes&&Number.isSafeInteger(epochSec
 const headlessDevice=process.argv.includes('--headless-device');
 const wake=process.argv.includes('--silent-wake');
 assert(!wake||!release&&!headlessDevice&&!minutes&&!outage&&!epochSeconds,'Silent path check requires loopback');
-const profile=await mkdtemp(join(tmpdir(),'same-end-edge-'));
+const {PILOT_KEEPER_BINARY:binary,PILOT_KEEPER_PREVIOUS:previous}=process.env;
+assert(!previous||binary,'An upgrade requires both packaged executables');
+assert(!binary||!headlessDevice,'Choose one keeper');
+const profile=await mkdtemp(join(tmpdir(),binary?'keeper-journey-':'same-end-edge-'));
 const sha=bytes=>createHash('sha256').update(bytes).digest('hex');
 const match=await readFile('assets/sample/last-kick-v1.mp4');
 const clips=['pattern','penalty'].map((kind,index)=>{
@@ -41,15 +45,20 @@ const label='Private device test '+randomUUID().slice(0,8);
 const state={headlessDevice,mode:release?'published':'local',release,bundle:sha(await readFile('dist/app.js')),
  started:new Date().toISOString(),minutes,gap,bytes:clips.map(c=>c.buffer.length),visits:[],errors:[],keeperSockets:[],passed:false};
 let base,control,origin,host,keeper,reader,stage='setup',roomId,pairedUrl,closedAt,created=false;
+const desktop=binary?desktopKeeper({profile,binary,previous,state}):undefined;
 const pages=new Set();
 const save=async()=>{if(output)await writeFile(output,JSON.stringify(state,null,2)+'\n',{mode:0o600});};
 const step=words=>{stage=words;console.log(new Date().toISOString(),words);};
 const clean=message=>String(message).split('\n')[0].replace(/https?:\/\/\S+/g,'[site]').replace(/[\w-]{22,}/g,'[redacted]').slice(0,155);
 async function open(name,mobile=false){
+ if(name==='keeper'&&desktop)return observe(await desktop.start(base),name);
  const context=await chromium.launchPersistentContext(join(profile,name),{...(executablePath?{executablePath}:{channel:'chrome'}),
   headless:true,viewport:mobile?{width:390,height:844}:{width:1260,height:900},isMobile:mobile,hasTouch:mobile,
   serviceWorkers:'block',args:release?[]:['--allow-loopback-in-peer-connection','--disable-features=WebRtcHideLocalIpsWithMdns']});
- const page=context.pages()[0]??await context.newPage();
+ return observe(context.pages()[0]??await context.newPage(),name);
+}
+async function observe(page,name){
+ const context=page.context();
  pages.add(page);page.on('close',()=>pages.delete(page));
  page.setDefaultTimeout(25000);
  if(name==='keeper')page.on('websocket',socket=>{
@@ -166,7 +175,8 @@ async function pair(){
  if(headlessDevice)await startCompanion(pairedUrl);
  else{
  keeper=await open('keeper',true);
- await nav(keeper,pairedUrl);
+ if(desktop)await desktop.attach(keeper,pairedUrl);
+ else await nav(keeper,pairedUrl);
  await keeper.waitForSelector('#accept-pair[open]');
  assert.equal(new URL(keeper.url()).hash,'');
  assert.equal(await keeper.locator('#session-panel').isVisible(),false);
@@ -183,6 +193,7 @@ async function pair(){
  await host.locator('#devices-list [data-state=online]').filter({hasText:'4 saved'}).waitFor({timeout:40000});
  await host.click('#device-close');
  state.updatedCopy=true;
+ if(desktop)await desktop.hideAndVerify(keeper,roomId);
 }
 async function play(page,clip,trial){
  const card=page.locator('#room-timeline > li[data-saved-post]').filter({hasText:clip.words}).first();
@@ -413,11 +424,16 @@ try{
  }
  step('restart keeper while host stays closed');
  if(headlessDevice){await stopCompanion();await startCompanion();}
- else{
+ else if(desktop){
+  // Reopen the same on-disk profile without the link or any manual Resume.
+  await desktop.stop();
+  keeper=await open('keeper');
+ }else{
   await keeper.context().close();keeper=await open('keeper',true);await nav(keeper,base);
   await keeper.locator('#kept-home .kept-resume').click();
  }
  await keeper.locator('#device-chip[data-state=online]').filter({hasText:'4 saved'}).waitFor({timeout:45000});
+ if(desktop)await desktop.hideAndVerify(keeper,roomId);
  state.restart=true;
  await visit(restartInvitation,times.length,'after restart');
  step('owner resumes and revokes one device');
@@ -442,6 +458,7 @@ try{
 }catch(error){
  state.failure={stage,reason:clean(error.message)};await diagnostics();console.error(state.failure,state.errors);process.exitCode=1;
 }finally{
+ if(desktop)await desktop.stop().catch(()=>{state.passed=false;process.exitCode=1;});
  await stopCompanion().catch(()=>{state.passed=false;process.exitCode=1;});
  if(created&&(release||process.env.PILOT_CLEANUP==='1'))try{await removeFixture();}catch(error){state.cleanupError=clean(error.message);state.passed=false;process.exitCode=1;}
  for(const page of [...pages])await page.context().close().catch(()=>{});
