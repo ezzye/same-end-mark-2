@@ -24,7 +24,7 @@ export type PictureSink = {
   snapshot():{bufferedSeconds:number;bufferTargetSeconds?:number;pausedByUser:boolean;state?:string;qualityAdvice?:'hold'|'lower-quality';stalled?:boolean;playing?:boolean;presentedFrames?:number;presentedPlayback?:boolean;away?:boolean;breakMode?:string;breakSoundChosen?:boolean;startupReason?:'ordinary'|'reserve'|null};
   restoreBreak?(mode:'sound'|'words',chosen:boolean):void;
   setNetworkPaused?(paused:boolean):void;
-  setWaitingForPicture?(reason:'gap'|'refilling'|null):void;
+  setWaitingForPicture?(reason:'header'|'gap'|'refilling'|null):void;
   pause?():void;
   fail?(detail?:string):void;
   close():Promise<void>;
@@ -93,7 +93,7 @@ export function createEdgeStreamRoom(o:Options){
   let replacement:{first:number;last:number;until:number}|undefined;
   let pendingProbe:PendingProbe|undefined,probeOnly:string|undefined;
   let localInit:Ready|undefined, localLatest:Ready|undefined, verifiedInit:Ready|undefined, lastPlayableProgress=clock();
-  let wasAway=false;
+  let wasAway=false,waitingForHeader=false;
   let everPresented=false,refillPlayer:PictureSink|undefined,refillFrame=0,refillActive=false;
   let openingRequests=0,openingVerified=0,openingPromotions=0;
   let refillTelemetry={activations:0,resumptions:0,requestedSequences:[] as number[],verifiedSequences:[] as number[],appendedSequences:[] as number[]};
@@ -440,6 +440,9 @@ export function createEdgeStreamRoom(o:Options){
     if(known.has(d.infoHash))return;
     known.set(d.infoHash,d);
     if(d.kind==='init'){init=d;return;}
+    // A resumed encoder replays its header, then continues its original
+    // sequence. The header alone says nothing about that first media number.
+    if(!next)next=d.sequence;
     media.set(d.sequence,d);approximateBytes+=d.lengthBytes;sampleBytes=d.lengthBytes;
     while(media.size>retention||approximateBytes>byteLimit){
       const seq=Math.min(...media.keys()),old=media.get(seq)!;
@@ -448,7 +451,7 @@ export function createEdgeStreamRoom(o:Options){
   }
   function restartViewer(){
     const old=sink;sink=undefined;if(old)void old.close().catch(()=>{});
-    draining=false;initAppended=false;pendingProbe=undefined;ready.clear();lastPlayableProgress=clock();changing++;
+    draining=false;initAppended=false;waitingForHeader=false;pendingProbe=undefined;ready.clear();lastPlayableProgress=clock();changing++;
   }
   function reset(){
     clearSeed();
@@ -477,7 +480,7 @@ export function createEdgeStreamRoom(o:Options){
         if(grew)lastPlayableProgress=clock();
         if(slot>0&&refillActive&&refillTelemetry.requestedSequences.includes(slot))noteRefill(refillTelemetry.appendedSequences,slot);
         if(item.web&&slot>0){appendedWebMediaBytes+=item.bytes.length;addedFragments++;}
-        ready.delete(slot);appended++;if(slot===0){initAppended=true;if(!next)next=1;}else next++;
+        ready.delete(slot);appended++;if(slot===0)initAppended=true;else next++;
         if(grew&&after.state==='ready'&&!after.pausedByUser&&network.state()==='cooldown'){
           resumePictureNetwork();updateViewer();
         }
@@ -650,8 +653,15 @@ export function createEdgeStreamRoom(o:Options){
     clearTimeout(repairWake);
     repairWake=setTimeout(()=>{repairWake=undefined;swarm.wake();},repairDelay);
   }
+  // A cached object or web copy says nothing about whether a peer can deliver.
+  const hasHeaderRepairEvidence=()=>[...ready.values()].some(item=>item.remote&&!item.web&&item.d.kind==='media');
   function repairOwner(hash:string,offered:readonly string[],neighbours:readonly string[]){
-    if(offered.length||directRepairs.has(hash)||repairEvidence?.hash!==hash)return;
+    if(offered.length||directRepairs.has(hash))return;
+    // A missed header offer must not require a new visit. Allow one ordinary,
+    // verified fetch from the signer, only after a later peer fragment arrived.
+    if(waitingForHeader&&hash===init?.infoHash&&fresh()&&!sink?.snapshot().pausedByUser&&
+       hasHeaderRepairEvidence())return neighbours.find(o.isHost);
+    if(repairEvidence?.hash!==hash)return;
     const age=clock()-repairEvidence.at;
     if(age<repairDelay||age>=repairEvidenceMs||repairCursor()?.infoHash!==hash)return;
     // This role comes from current authenticated membership. Requests still
@@ -659,6 +669,13 @@ export function createEdgeStreamRoom(o:Options){
     return neighbours.find(o.isHost);
   }
   function fragmentSuppliers(f:{id:string;sequence:number}){
+    // While the stream cannot be decoded, only seek evidence from peers.
+    // Stop asking for media once a peer delivers or we have tried the repair.
+    if(waitingForHeader&&f.sequence>0){
+      if(!init||directRepairs.has(init.infoHash)||hasHeaderRepairEvidence()||
+         sink?.snapshot().pausedByUser||engine.inspectCache?.(f.id))return [];
+      return have.holders(f.sequence,links());
+    }
     const neighbours=links(),offered=have.holders(f.sequence,neighbours),owner=repairOwner(f.id,offered,neighbours);
     const ordinary=owner?[owner]:offered;
     return grantedSeed(f)?[...ordinary,WEB_SOURCE_PEER]:ordinary;
@@ -758,7 +775,10 @@ export function createEdgeStreamRoom(o:Options){
           pendingProbe={item,before:sink.snapshot().bufferedSeconds,exact:d.sequence===next};
         else finishProbe(item);
       }
-      if(d.kind==='init')verifiedInit=item;
+      if(d.kind==='init'){
+        verifiedInit=item;
+        if(waitingForHeader){waitingForHeader=false;sink?.setWaitingForPicture?.(null);}
+      }
       if(d.sequence===0&&!initAppended||d.sequence>=next)ready.set(d.sequence,item);
       void drain();}
   });}
@@ -774,7 +794,7 @@ export function createEdgeStreamRoom(o:Options){
     if(wasAway){resumeAway();return;}
     sink.setSuppliers(links().filter(id=>[...known.values()].some(d=>have.has(id,d.sequence))).length);
     sink.setCaughtUp(false);
-    if(!next)next=[...media.keys()][0]??1;
+    if(verifiedInit&&!initAppended)ready.set(0,verifiedInit);
     if(init)request(init);
     for(const d of media.values())request(d);
     swarm.wake();void drain();
@@ -936,7 +956,7 @@ export function createEdgeStreamRoom(o:Options){
     }
   }
   function resetViewerWindow(start?:number){
-    const state=sink?.snapshot();restartViewer();swarm.close();swarm=makeSwarm();next=start??[...media.keys()][0]??1;
+    const state=sink?.snapshot();restartViewer();swarm.close();swarm=makeSwarm();next=start??[...media.keys()][0]??0;
     sink=o.openPicture();if(state?.breakMode==='sound'||state?.breakMode==='words')sink.restoreBreak?.(state.breakMode,!!state.breakSoundChosen);if(state?.pausedByUser)sink.pause?.();sink.setStreamAvailable(true);
   }
   // Relay paths can deliver two valid compact heads in a different order. The latest head
@@ -1092,13 +1112,20 @@ export function createEdgeStreamRoom(o:Options){
     if(o.privateKey){
       // A paused or full local player may fall behind the bounded retained window. Reopen at its oldest retained fragment.
       const oldest=[...media.keys()][0];
-      if(sink&&!sink.snapshot().pausedByUser&&!draining&&localInit&&oldest!==undefined&&next>0&&next<oldest){
+      if(sink&&initAppended&&!sink.snapshot().pausedByUser&&!draining&&localInit&&oldest!==undefined&&next>0&&next<oldest){
         const state=sink.snapshot(),initial=localInit,remaining=[...ready.entries()].filter(([seq])=>seq>=oldest);
         restartViewer();next=oldest;for(const [seq,item] of remaining)ready.set(seq,item);
         sink=o.openPicture();if(state.breakMode==='sound'||state.breakMode==='words')sink.restoreBreak?.(state.breakMode,!!state.breakSoundChosen);if(state.pausedByUser)sink.pause?.();sink.setStreamAvailable(true);ready.set(0,initial);
       }
       void drain();
     }else{
+      if(sink&&init&&!initAppended&&!verifiedInit&&!failedDecoder&&media.size&&fresh()&&
+         clock()-lastPlayableProgress>=config.swarm.strandedAfterSeconds*1000){
+        waitingForHeader=true;
+        sink.setWaitingForPicture?.('header');
+        swarm.wake();
+        return;
+      }
       // Leave downloads active while a verified local replacement is waiting out the gap grace.
       observeProtectedRefill();
       const localRepair=recoverViewerGap();
@@ -1134,6 +1161,9 @@ export function createEdgeStreamRoom(o:Options){
   }
   return {publish,stop,message,readyPeer,canServe,urgent,defer,tick,forwardingChanged,seedStatus,requestSeedTest,localGoalSource,
     hasLivePicture:()=>fresh(),keepLiveRelayRequest,
+    // The source may have no audience for longer than the entire media cache.
+    // Keep its single decoder header across idle periods, even after a suspended tab wakes.
+    liveInitHash:()=>!closed&&(o.privateKey?pictureActive:fresh())?init?.infoHash:undefined,
     isLiveObject:(hash:string)=>fresh()&&known.has(hash),
     isUrgentLiveObject(hash:string){const d=known.get(hash);return fresh()&&!!d&&(d.kind==='init'||waitingFor(d.sequence));},
     sharingPicture:()=>!!o.privateKey&&fresh()&&head?.objects.some(d=>d.kind==='media')===true,

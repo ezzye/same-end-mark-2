@@ -42,6 +42,8 @@ export interface PeerOptions {
   /** While the source is short of upload, admit one live transfer at a time. */
   serialServing?:()=>boolean;preferredReceiver?:(peerId:string)=>boolean;urgent?:(hash:string,peerId:string)=>boolean;defer?:(hash:string,peerId:string)=>boolean;isStreamHash?:(hash:string)=>boolean;allowed:(peerId:string)=>boolean;onReady:(peerId:string,ready:boolean)=>void;onMessage:(peerId:string,message:LiveControlMessage)=>void};
   sharedSender?: SharedSendArbiter;
+  /** One current decoder header may outlive ordinary LRU entries. It still counts against the cache limit. */
+  liveInitHash?:()=>string|undefined;
   /** Locally authenticated live picture identity, independent of this device holding its bytes. */
   isLiveReceiveHash?: (hash:string)=>boolean;
   /** A signed fragment that the local live player needs immediately. */

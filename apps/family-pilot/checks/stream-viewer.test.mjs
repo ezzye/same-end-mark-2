@@ -14,6 +14,20 @@ function fixture(extra={}){
  const viewer=createStreamViewer({element,config:normalized,device:'laptop',bitsPerSecond:496000,playoutFactory:factory,...extra});
  return {viewer,nodes,element,options,buffer:n=>{seconds=n;options.onStats({presentedFrames:0})},plays:()=>plays};
 }
+test('waiting for the decoder header is distinct from a slow playable buffer',async()=>{
+ const f=fixture();
+ try{
+  f.viewer.setStreamAvailable(true);
+  f.viewer.setWaitingForPicture('header');
+  assert.equal(f.viewer.snapshot().waitingForHeader,true);
+  assert.match(f.nodes.get('room-live-overlay').textContent,/Reconnecting live picture/);
+  assert.equal(f.plays(),0);
+  f.viewer.setWaitingForPicture(null);
+  assert.equal(f.viewer.snapshot().waitingForHeader,false);
+  f.viewer.setCaughtUp(true);f.buffer(20);await Promise.resolve();assert.equal(f.plays(),1);
+ }finally{await f.viewer.close()}
+});
+
 test('buffers before muted autoplay; explicit pause remains authoritative',async()=>{
  const f=fixture();f.viewer.setStreamAvailable(true);f.viewer.setCaughtUp(true);f.buffer(19);assert.equal(f.plays(),0);assert.equal(f.viewer.snapshot().state,'filling');f.buffer(19.96);await Promise.resolve();assert.equal(f.plays(),1);assert.equal(f.element.muted,true);f.viewer.pause();f.buffer(25);await Promise.resolve();assert.equal(f.plays(),1);await f.viewer.play();assert.equal(f.plays(),2);await f.viewer.close();
 });

@@ -170,7 +170,31 @@ export function createObjectPeerEngine<T extends ObjectTrack>(options: ObjectPee
  const servingAllowed = (hash:string,peerId:string) => (typeof options.canServe === 'function' ? options.canServe() : options.canServe !== false) && (options.canServeHash?.(hash,peerId) ?? true);
  const purge = () => { const now = Date.now(); for (const [key, entry] of cache) if ((options.expireInit || entry.descriptor.kind !== 'init') && now - entry.touched > (options.cacheTtlMs ?? TTL)) { cache.delete(key); cacheBytes -= entry.bytes.length; } };
  const get = (key: string) => { purge(); const e = cache.get(key); if (e) {e.touched = Date.now(); cache.delete(key); cache.set(key, e);} return e; };
- const store = (e: Entry<T>) => { ensureOpen(); purge(); const previous = cache.get(e.descriptor.infoHash); if (previous) {cache.delete(e.descriptor.infoHash); cacheBytes -= previous.bytes.length;} while (cacheBytes + e.bytes.length > maxCache && cache.size) { const key = options.cacheEviction === 'lru' ? cache.keys().next().value as string : ([...cache].find(([, value]) => value.descriptor.kind !== 'init')?.[0] ?? cache.keys().next().value as string); const old = cache.get(key)!; cache.delete(key); cacheBytes -= old.bytes.length; } if (e.bytes.length <= maxCache) {cache.set(e.descriptor.infoHash,e); cacheBytes += e.bytes.length;} report(); };
+ const removeCached = (key:string) => {
+  const old=cache.get(key);
+  if(old){cache.delete(key);cacheBytes-=old.bytes.length;}
+ };
+ const store = (e: Entry<T>) => {
+  ensureOpen();purge();
+  const hash=e.descriptor.infoHash;
+  const header=options.liveInitHash?.();
+  const reserved=header&&header!==hash?cache.get(header)?.bytes.length??0:0;
+  if(reserved+e.bytes.length>maxCache)return;
+  removeCached(hash);
+  while(cacheBytes+e.bytes.length>maxCache&&cache.size){
+   // Only the live decoder header is irreplaceable in a chat room. Saved clips
+   // and manifests also have init descriptors and must remain ordinary LRU entries.
+   let victim:string|undefined;
+   for(const [key,value] of cache){
+    if(key===header)continue;
+    victim??=key;
+    if(options.cacheEviction==='lru'||value.descriptor.kind!=='init'){victim=key;break;}
+   }
+   if(victim===undefined)return;
+   removeCached(victim);
+  }
+  cache.set(hash,e);cacheBytes+=e.bytes.length;report();
+ };
  const validateDescriptor = (d: WireDescriptor<T>) => { if (!d || !validHash(d.infoHash,40) || !validHash(d.sha256,64) || !Number.isSafeInteger(d.lengthBytes) || d.lengthBytes <= 0 || d.lengthBytes > maxObject || !['init','media'].includes(d.kind) || d.track !== track || !Number.isSafeInteger(d.sequence) || d.sequence < 0 || !Number.isFinite(d.mediaStartMs) || !Number.isFinite(d.durationMs) || typeof d.mime !== 'string' || d.mime.length > 256 || typeof d.codecConfigId !== 'string' || d.codecConfigId.length > 256) throw Error('invalid descriptor'); };
  const getInfo = buildObjectInfo;
  const parseInfo = async (info: Uint8Array, d: WireDescriptor<T>) => { if (info.length > Math.ceil(maxObject / PIECE)*20 + 256 || hex(await digest('SHA-1',info)) !== d.infoHash) throw Error('invalid info hash'); let parsed: any; try {parsed = bencode.decode(info);} catch {throw Error('invalid metadata');} if (!parsed || parsed.length !== d.lengthBytes || parsed['piece length'] !== PIECE || !(parsed.pieces instanceof Uint8Array) || parsed.pieces.length !== Math.ceil(d.lengthBytes / PIECE)*20 || new TextDecoder().decode(parsed.name) !== 'object' || hex(new Uint8Array(bencode.encode(parsed))) !== hex(info)) throw Error('invalid metadata'); return new Uint8Array(parsed.pieces); };
@@ -424,8 +448,9 @@ export function createObjectPeerEngine<T extends ObjectTrack>(options: ObjectPee
    ch.onopen=()=>{
     if(!current())return;
     if(repairReady(l))repair?.ready(id,l.token);
-    try{options.onChatState?.(id,true)}catch{}
+    // Negotiate the live path before the room can queue history and clip offers.
     probeLive();
+    try{options.onChatState?.(id,true)}catch{}
    };
    ch.onclose=()=>{
     clearTimeout(helloTimer);
@@ -1024,7 +1049,10 @@ export function createObjectPeerEngine<T extends ObjectTrack>(options: ObjectPee
     if(entry&&(options.expireInit||entry.descriptor.kind!=='init')&&Date.now()-entry.touched>(options.cacheTtlMs??TTL))return;
     if(entry&&entry.descriptor.sha256===d.sha256&&entry.bytes.length===d.lengthBytes)return entry.bytes.slice();
   },
-  has(hash){return !closed && !!get(hash);},peek(hash){if(closed)return false;purge();return cache.has(hash);},inspectCache(hash){if(closed)return false;const entry=cache.get(hash);return !!entry&&(!(options.expireInit||entry.descriptor.kind!=='init')||Date.now()-entry.touched<=(options.cacheTtlMs??TTL));},drop(hash){const e=cache.get(hash);if(e){cache.delete(hash);cacheBytes-=e.bytes.length;report()}},closePeer(id){preparingPeers.delete(id);repair?.forget(id);stop(id,'closed',undefined,new PeerFetchUnavailable('peer closed'));},revokeServe(id,hash){const l=links.get(id);if(!l)return;const s=l.slots.find(slot=>slot.transfer?.serving&&slot.transfer.hash===hash),t=s?.transfer;if(!s||!t)return;
+  has(hash){return !closed && !!get(hash);},peek(hash){if(closed)return false;purge();return cache.has(hash);},inspectCache(hash){if(closed)return false;const entry=cache.get(hash);return !!entry&&(!(options.expireInit||entry.descriptor.kind!=='init')||Date.now()-entry.touched<=(options.cacheTtlMs??TTL));},
+  // Saving a clip can release a second reference to the same header.
+  drop(hash){if(cache.has(hash)&&hash!==options.liveInitHash?.()){removeCached(hash);report()}},
+  closePeer(id){preparingPeers.delete(id);repair?.forget(id);stop(id,'closed',undefined,new PeerFetchUnavailable('peer closed'));},revokeServe(id,hash){const l=links.get(id);if(!l)return;const s=l.slots.find(slot=>slot.transfer?.serving&&slot.transfer.hash===hash),t=s?.transfer;if(!s||!t)return;
    // Both ordered FINs prove the object exchange is complete. A final ACK may
    // still be in flight; retire locally without renegotiating this healthy link.
    if(t.ownFin&&t.remoteFin){if(!t.closeAck)s.retiredAck=t.gen;retire(s,t);return;}

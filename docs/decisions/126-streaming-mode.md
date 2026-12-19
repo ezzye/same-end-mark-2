@@ -261,3 +261,14 @@ A single relay can be serving two viewers at once. A second copy of the last ope
 During the second half of the initial programme window, a host with room to help may admit a request it has already received without the ordinary spread delay. Use the configured opening duration and fragment period. With the current 30-second target and two-second fragments this covers sequences 8 through 15. This concerns the opening programme sequence and does not assume a late joiner starts from the first fragment.
 
 Require fresh, matching supplier and receiver observations below programme pace at every other known holder. Require the original picture setting, a host whose measured upload is below the sustained pressure threshold and enough measured throughput to transmit two copies of this particular fragment within its duration. Keep the normal first-copy reservation, active forwarding lead, urgency, slot limit, integrity checks, helper budget and playback reserve. The rule sends no extra offer or download request. Compare the real upload cost of extra completed host replies as well as peer delivery, time through the entire opening and the last moving picture.
+
+## Starting after a long share, 19 December 2026
+
+A chat connection and a moving live player are separate facts. Live video and its sound need the initialization segment from the start of the current share. A room can have recent, verified video fragments and still have nothing the decoder can play.
+
+- Keep the current live segment that initializes the decoder inside the existing device cache budget. Use its exact content hash. A saved clip may release its copy of those bytes without releasing the live player's copy. Ordinary eviction applies to unrelated initialization segments. A new share, stop or room closure ends the exception. Room expiry still applies.
+- Send the live capability greeting before replaying room history. A header can arrive by itself. Start at the first signed media sequence actually received, including when a restarted encoder continues at a later number.
+- After the configured six-second wait without a header, keep listening for offers. If a complete later fragment has arrived from a peer, allow one direct request to the authenticated host when no peer offers the header. Neither a signed description alone, an existing local copy nor a web copy proves that a peer can deliver. Keep ordinary membership, expiry, verification and upload limits. A later offer can resume playback in the same visit.
+- Stop requesting more undecodable picture data once the player has evidence for that repair. Keep automatic media on hold while the player is waiting. Let a chosen clip use an otherwise idle link. An active live request still takes priority.
+
+The change leaves listing, invitation, audio consent, picture settings and the optional web helper unchanged. See [late arrival checks](../verification/live-start-20261219.md).

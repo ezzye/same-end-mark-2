@@ -29,6 +29,29 @@ test('negotiated control sends only verified authorized availability and carries
   a.closePeer('b');assert(ready.some(([id,,on])=>id==='a'&&!on));assert.deepEqual(a.livePeers(),[]);
  }finally{a.close();b.close();globalThis.RTCPeerConnection=previous}
 });
+test('the live hello is queued before room history on a newly opened chat channel',async()=>{
+ const previous=globalThis.RTCPeerConnection,channels=[],sent=[];
+ globalThis.RTCPeerConnection=class {
+  createDataChannel(label){
+   const channel={label,ordered:true,maxRetransmits:null,maxPacketLifeTime:null,readyState:'connecting',bufferedAmount:0,
+    send:data=>sent.push(data),close(){}};
+   channels.push(channel);return channel;
+  }
+  async createOffer(){return {type:'offer',sdp:'x'}}
+  async setLocalDescription(d){this.localDescription={...d,toJSON:()=>d}}
+  close(){}
+ };
+ const engine=createObjectPeerEngine({selfId:'a',roomId:'r',iceServers:[],sendSignal(){},onState(){},chatAllowed:()=>true,
+  onChatState:(peer,up)=>{if(up)engine.sendChat(peer,'history')},
+  liveControl:{allowed:()=>true,onReady(){},onMessage(){}}},'muxed');
+ try{
+  await engine.connect('b',true);
+  const chat=channels.find(c=>c.label.endsWith('room-chat-1'));
+  chat.readyState='open';chat.onopen();
+  assert.deepEqual(sent,['{"type":"edge-stream/1"}','history']);
+ }finally{engine.close();globalThis.RTCPeerConnection=previous}
+});
+
 for(const blockedSide of ['a','b'])test(`live negotiation recovers when ${blockedSide} hello and reply hit chat backpressure`,async()=>{
  const previous=globalThis.RTCPeerConnection,pcs=[],ready=[],received=[],hellos=[];
  class Channel {

@@ -19,12 +19,40 @@ test('chat LRU evicts the oldest object, while legacy default retains init first
  }
 });
 
+test('the active live init survives a full chat cache and release by a saved clip, within the same byte limit',async()=>{
+ let active;
+ const engine=createObjectPeerEngine({...options,cacheEviction:'lru',liveInitHash:()=>active},'muxed');
+ try{
+  const first=await engine.put(object('init',1));active=first.infoHash;
+  const saved=await engine.put(object('init',2));
+  const media=await engine.put(object('media',3));
+  assert.ok(engine.inspectCache(active),'the oldest entry still starts the live stream');
+  assert.ok(!engine.peek(saved.infoHash),'unrelated clip init is still ordinary LRU data');
+  assert.ok(engine.peek(media.infoHash));
+  engine.drop(active);
+  assert.deepEqual(engine.readCached(first),object('init',1).bytes,'a different owner released the same bytes');
+  await engine.put({...object('media',4),bytes:new Uint8Array(5)});
+  assert.ok(engine.peek(active));
+  assert.ok(engine.stats().cacheBytes<=options.maxCacheBytes);
+  const next=await engine.put(object('init',5));active=next.infoHash;
+  await engine.put(object('media',6));
+  assert.equal(engine.peek(first.infoHash),false,'the old stream no longer owns an exception');
+  assert.ok(engine.peek(active));
+  assert.equal(engine.stats().cacheBytes,6);
+  active=undefined;engine.drop(next.infoHash);
+  assert.equal(engine.peek(next.infoHash),false);
+ }finally{engine.close()}
+});
+
 test('non-touching peek does not extend expiry or change LRU order',async()=>{
  const original=Date.now;let now=100000;Date.now=()=>now;
  try{
-  const e=createObjectPeerEngine({...options,cacheEviction:'lru'},'muxed');
-  const first=await e.put(object('init',1));now+=500;assert(e.peek(first.infoHash));
-  now+=501;assert.equal(e.peek(first.infoHash),false);
+  let live;
+  const e=createObjectPeerEngine({...options,cacheEviction:'lru',liveInitHash:()=>live},'muxed');
+  const first=await e.put(object('init',1));live=first.infoHash;
+  now+=500;assert(e.peek(first.infoHash));
+  now+=501;assert.equal(e.peek(first.infoHash),false,'protecting a live header never extends expiry');
+  live=undefined;
   const a=await e.put(object('init',2)),b=await e.put(object('media',3));assert(e.peek(a.infoHash));
   await e.put(object('init',4));assert.equal(e.peek(a.infoHash),false);assert(e.peek(b.infoHash));e.close();
  }finally{Date.now=original}
