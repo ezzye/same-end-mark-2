@@ -4,6 +4,8 @@ This is a compact editorial set of official broadcaster leads for a traveller wh
 
 ## Evidence basis
 
+See [broadcast notices](football-bulletins.md) for full-round and full-season offers, match-specific club releases and the limits of slot predictions. The directory can include an optional `everyGame` map with a `scope` on the requested UTC day.
+
 Research checked 19 December 2026. Each entry has a cutoff. Competition sources may update sooner, so check the local schedule. Selected countries include territories within a named regional package.
 
 | Competition | Official evidence and scope |

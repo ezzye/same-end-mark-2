@@ -4,7 +4,7 @@
 
 Choose **TV guide** on Home. Pick a day from yesterday to five days ahead, or select **Next 6 days** to search today and the following five days together. The clock follows your device. A traveller can pick **United States**, type `Peacock` and choose **Europe/London** under **Filters → Kick-off times**. To check Irish coverage, choose **Ireland**, clear the previous query and type a team or service. The links under the results take you to broadcasters’ own schedules. They may require a subscription.
 
-- **TV guide** is our best guess. A named listing can change. **Try** means there is only a possible lead. To exclude those, select **Match listings only** under **Filters**. With **All TV countries**, expand a match to compare territories. A **+2 more** beside a station means two more channels in that country.
+- **TV guide** is our best guess. A named listing can change. **Try** is a possible lead. **Full round** and **Full season** indicate a service that advertises every game in that period. Select **Match listings only** under **Filters** to see just the individual listings. With **All TV countries**, expand a match to compare territories. A **+2 more** beside a station means two more channels in that country. See [TV labels and sources](football-bulletins.md).
 - **Picks** is a short list of upcoming games chosen by DeepSeek. **All fixtures** includes matches without local TV information. **Time TBC** means the published day may change. Alternate suppliers can show **On TV** or **Live now**. Live play requires a recent playing or half-time status.
 - Enabling **Show scores** reveals available scores in home–away order. Turn it off to hide them again. If the game has started and the source gives no status, the row says **No update**.
 - **Use as room name** fills a blank name field. It keeps any existing draft. Creating a room and sharing a source are separate decisions.
@@ -23,6 +23,7 @@ The [public day reader](../infra/football-published.mjs) serves `GET /api/footba
 | `unofficial`, `notice`, `guide` | Keep uncertainty visible. Times are UTC milliseconds. |
 | `collected`, `updating`, `partial` | When assembled, whether a refresh is underway and whether the snapshot is degraded. A normal response is still a selection. |
 | `leads` | Competition-level reference, URL and possible services by market. Apply the slot checks in [possibleServices](../infra/football-directory.mjs) and prefer a specific listing. |
+| `leads[league].everyGame`, `scope` | Optional service names by market with full round or season coverage. Apply to that UTC date only. Keep these distinct from individual match listings. |
 | `licence` | Attribution and licence for the OpenLigaDB portion when present. |
 | `fixtures[].dateOnly` | Use the UTC date unchanged. Noon UTC is a placeholder with no implied kick-off. |
 | `fixtures[].tv`, `fixtures[].tips` | Named match channels and unconfirmed suggestions respectively, keyed by two-letter broadcast market. |

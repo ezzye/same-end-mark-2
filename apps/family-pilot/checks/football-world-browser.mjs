@@ -59,6 +59,7 @@ try {
   await rows.first().waitFor();
   assert.equal(await q('data').getAttribute('href'),FOOTBALL_PATH + '?date=' + today);
   assert.equal(await q('data').getAttribute('rel'),'noreferrer');
+  assert.equal(await page.locator('[data-schedule]:visible').count(),3);
   await page.evaluate(() => document.fonts.ready);
   assert.match(await page.locator('.fg-notice').innerText(),/best guess.*unofficial/i);
   assert.equal(await q('matches .fg-score').count(),0);
@@ -75,6 +76,9 @@ try {
   await page.locator('[data-mode=all]').click();
   assert.equal(await page.locator('[data-fixture=untimed] time').innerText(),'TBC');
   await q('market').selectOption('ZA');
+  assert.equal(await page.locator('[data-schedule]:visible').count(),0);
+  assert(!await q('schedule-label').isVisible());
+  assert(await q('data').isVisible());
   await q('query').fill('cote example sports');
   assert.match(await q('matches').innerText(),/Try Example Sports/);
   await q('filters').click();
@@ -91,6 +95,9 @@ try {
   assert(await rows.count() >= 5);
   assert.match(await q('status').innerText(),/DeepSeek/);
   await q('market').selectOption('IE');
+  assert.equal(await page.locator('[data-schedule="IE"]:visible').count(),2);
+  assert.equal(await page.locator('[data-schedule]:visible').count(),2);
+  assert(await q('schedule-label').isVisible());
   await q('query').fill('Cote Virgin');
   assert.match(await q('matches').innerText(),/Virgin Media Two/);
   await page.locator('[data-fixture=round-1] summary').click();

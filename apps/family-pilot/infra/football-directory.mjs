@@ -192,11 +192,32 @@ add('Eredivisie', 'BE', 'Play Sports');
 add('Eredivisie', 'IT', 'Mola TV');
 for (const league of ['Premier League','UEFA Champions League','La Liga']) add(league,islands,'Digicel');
 
+// An explicit all-games offer is useful even when we have no match listing.
+// Keep it in the directory, outside fixture.tv and the match-only filter.
+const fullSeason = {
+  'Premier League':{AU:'Stan Sport',CA:'Fubo',JP:'U-NEXT',NZ:'Sky Sport'},
+  'La Liga':{US:'ESPN+'}, 'Ligue 1':{},
+  'A-League Men':{AU:'Paramount+',NZ:'Sky Sport'},
+  'A-League Women':{NZ:'Sky Sport'},
+};
+const regional = new Set(mena.split(' '));
+for (const league of ['Premier League','La Liga','Ligue 1']) {
+  for (const code of regional) fullSeason[league][code] = 'beIN Sports';
+}
+const holidayDates = new Set(['2026-12-26','2026-12-29','2027-01-01','2027-01-02']);
+const holidayRound = {GB:'Sky Sports'};
+function allGames(league, at) {
+  if (Object.hasOwn(fullSeason,league) && at < Date.UTC(2027,6,1)) return fullSeason[league];
+  if (league === 'EFL Championship' && holidayDates.has(new Date(at).toISOString().slice(0,10))) return holidayRound;
+}
+
 export function directoryFor(league, at) {
   if (!Object.hasOwn(listings,league)) return undefined;
   const item = listings[league];
   if (!item || !Number.isFinite(at) || at < Date.UTC(2026,6,1) || at >= Date.parse(`${item.expires}T00:00:00Z`)) return undefined;
-  return { source: item.source, url: item.url, markets: item.markets };
+  const all = allGames(league,at);
+  return { source: item.source, url: item.url, markets: item.markets,
+    ...(all ? {everyGame:all, scope:all === holidayRound ? 'round' : 'season'} : {}) };
 }
 
 export function directoryCountries(at) {
@@ -205,8 +226,22 @@ export function directoryCountries(at) {
 
 // A broadcast window can rule a lead out. It cannot establish that a game is listed.
 const ukTime = new Intl.DateTimeFormat('en-GB',{timeZone:'Europe/London',weekday:'short',hour:'2-digit',minute:'2-digit',hourCycle:'h23'});
-export function possibleServices(league, at, dateOnly, code, names) {
+export function possibleServices(league, at, dateOnly, code, names, specific = false) {
   if (!names.length) return [];
+  if (league === 'EFL Championship' && code === 'GB' && allGames(league,at)) return ['Sky Sports'];
+  if (league === 'Premier League' && !specific && ['GB','IE'].includes(code) && !dateOnly) {
+    const slot = ukTime.format(at);
+    if (code === 'IE' && /^Sat.*15:00$/.test(slot)) {
+      // Only one Irish selection at 3pm. Once identified, it is in tv.IE.
+      if (at === Date.UTC(2026,11,19,15) || at === Date.UTC(2026,11,26,15)) return [];
+      return names.filter(n=>n === 'Premier Sports');
+    }
+    if (/^Sat.*12:30$/.test(slot)) return names.filter(n=>n === 'TNT Sports');
+    if (/^(?:Sat.*17:30|Sun.*(?:14:00|16:30)|(?:Fri|Mon).*20:00)$/.test(slot)) {
+      return names.filter(n=>n === 'Sky Sports');
+    }
+    if (code === 'IE') return names.filter(n=>n !== 'Premier Sports');
+  }
   if (league === 'Bundesliga' && ['GB','IE','DE'].includes(code)) {
     if (dateOnly) return [];
     const slot = ukTime.format(at);
@@ -229,7 +264,29 @@ export function possibleServices(league, at, dateOnly, code, names) {
   return names;
 }
 
-export function marketReference(league, code) {
+const premierServices = {
+  AU:{source:'Stan Sport · Premier League',url:'https://www.stan.com.au/watch/sport/football/premier-league'},
+  CA:{source:'Fubo · Premier League',url:'https://www.fubo.tv/news/canada/how-to-watch-premier-league-canada/'},
+  JP:{source:'U-NEXT · Premier League',url:'https://www.unext.co.jp/en/press-room/premier-league-2024-07-23'},
+  NZ:{source:'Sky Sport · Premier League',url:'https://www.sky.co.nz/sports/football'},
+};
+export function marketReference(league, code, at) {
+  if (Number.isFinite(at) && directoryFor(league,at)?.everyGame?.[code]) {
+    if (league === 'EFL Championship') return {source:'Sky Sports · Festive rounds',url:'https://www.skygroup.sky/en-gb/article/all-108-efl-matches-from-three-festive-rounds-exclusively-live-on-sky-sports'};
+    if (regional.has(code)) return {source:'beIN Sports · 2026/27',url:'https://www.beinsports.com/en-mena/football/articles-video/european-football-returns-to-bein-sports-for-the-2026-27-season-2026-08-11'};
+    if (league === 'Premier League') return premierServices[code];
+    if (league === 'La Liga' && code === 'US') return {source:'ESPN · La Liga',url:'https://espnpressroom.com/press-release/espn-presents-the-2026-27-laliga-season-beginning-aug-15/'};
+    if (code === 'NZ') return {source:'Sky Sport · Football',url:'https://www.sky.co.nz/sports/football'};
+    if (league === 'A-League Men') return {source:'A-League Men · How to watch',url:'https://aleagues.com.au/more/where-to-watch-aleagues-mens/'};
+  }
+  if (league === 'Premier League' && Number.isFinite(at) && ['GB','IE'].includes(code)) {
+    const slot = ukTime.format(at);
+    if (code === 'IE' && /^Sat.*15:00$/.test(slot)) return {source:'Premier Sports Ireland',url:'https://premiersportsireland.com/'};
+    if (/^Sat.*12:30$/.test(slot)) return {source:'TNT Sports · Premier League',url:'https://www.tntsports.co.uk/football/premier-league/'};
+    if (/^(?:Sat.*17:30|Sun.*(?:14:00|16:30)|(?:Fri|Mon).*20:00)$/.test(slot)) {
+      return {source:'Sky Sports TV schedule',url:'https://www.skysports.com/watch/football-on-sky'};
+    }
+  }
   if (league === 'Bundesliga') {
     if (code === 'DE') return {source:'Bundesliga TV guide',url:'https://www.bundesliga.com/de/bundesliga/info/tv-plan'};
     if (['GB','IE'].includes(code)) return {source:'Bundesliga UK and Ireland coverage',

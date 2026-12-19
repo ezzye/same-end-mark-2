@@ -68,10 +68,19 @@ function expanded(match:GuideMatch, opts:Rendering, savedCountry?:string) {
         return;
       }
       const names = possible.filter(s => s.code === code);
-      hint.replaceChildren(node('strong','Try ' + names.map(s => s.name).join(' or ') + '. '),
+      const scope = names[0]?.scope;
+      const service = names.map(s => s.name).join(' or ');
+      const reason = scope === 'round' ? 'Sky covers all Championship games in this round. Check the kick-off.' :
+        scope === 'season' ? 'The provider advertises every match. Check the local schedule.' :
         names.some(n => n.specific) ? 'DeepSeek found a possible listing. Check the broadcaster’s schedule.' :
-          'League coverage only. We couldn’t confirm this match.');
-      const evidence = marketReference(row.league,code) || guide;
+        code === 'IE' && row.league === 'Premier League' && service === 'Premier Sports' ?
+          'Only one Saturday 3pm game is selected. We couldn’t confirm which one.' :
+          'League coverage only. We couldn’t confirm this match.';
+      if (scope) {
+        hint.replaceChildren(node('strong',service), node('span',scope === 'round' ? 'Full round' : 'Full season','fg-offer'),
+          node('br',''),reason);
+      } else hint.replaceChildren(node('strong','Try ' + service + '. '),reason);
+      const evidence = marketReference(row.league,code,row.at) || guide;
       a.hidden = !evidence;
       if (evidence) { a.href = evidence.url; a.textContent = evidence.source; }
     };
@@ -158,8 +167,10 @@ function card(match:GuideMatch, opts:Rendering, expandedBefore:boolean, savedCou
     const lead = match.possible[0];
     if (opts.market || match.possible.length < 6) {
       const line = node('span','','fg-channel');
-      line.append(node('b',shortMarket(lead.code)),node('span','Try ' + lead.name));
-      air.append(line,node('small',lead.specific ? 'Unconfirmed listing' : 'League coverage only'));
+      line.append(node('b',shortMarket(lead.code)),node('span',(lead.scope ? '' : 'Try ') + lead.name));
+      air.append(line,node('small',lead.scope === 'round' ? 'All Championship games this round' :
+        lead.scope === 'season' ? 'Every game this season' :
+          lead.specific ? 'Unconfirmed listing' : 'League coverage only'));
     } else {
       air.append(node('span','Where to check'),node('small',
         new Set(match.possible.map(s=>s.code)).size + ' countries · Select yours'));

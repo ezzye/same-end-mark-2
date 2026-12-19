@@ -2,6 +2,7 @@
 import {DAY, cleanText, fixtureRow, readGuideJson, utcDay} from '../football-fixture.mjs';
 import {deepseekHasBalance, deepseekRequestMaxMicroUsd} from './ai-provider-router.mjs';
 import {fixtureId, kickOff} from './football-open.mjs';
+import {usBroadcastTips} from './football-us-reports.mjs';
 
 export const MONTHLY_MICRO_USD = 2_000_000;
 const searchReserve = 1_000; // $0.75/1,000 successful searches on 19 Dec 2026. Count every attempt at $1/1,000.
@@ -29,12 +30,13 @@ export const newsrooms = [
   ['efl.com','EFL','EFL Championship','GB','Europe/London','Championship television selections kick off Sky'],
 ].map(([host,label,league,market,zone,terms]) => ({host,label,league,market,zone,terms}));
 
+const nbc = ['nbcsports.com','NBC Sports','Premier League','US','America/New_York','Premier League on Peacock pressbox this weekend'];
 const tvDesks = [
-  ['nbcsports.com','NBC Sports','Premier League','US','America/New_York','Premier League on Peacock pressbox this weekend'],
+  nbc,
   ['mancity.com','Manchester City','Premier League','','Europe/London','How can I watch City on TV around the globe'],
-  ['premierleague.com','Premier League','Premier League','GB','Europe/London','fixture changes TV Sky TNT'],
-  ['skysports.com','Sky Sports','Premier League','GB','Europe/London','live football TV schedule fixtures Sky Sports Premier League'],
   ['laliga.com','LaLiga','La Liga','ES','Europe/Madrid','LaLiga jornada horarios televisión'],
+  ['skysports.com','Sky Sports','Premier League','GB','Europe/London','live football TV schedule fixtures Sky Sports Premier League'],
+  nbc,
   ['fcbayern.com','FC Bayern','Bundesliga','DE','Europe/Berlin','Bundesliga live TV stream'],
   ['acmilan.com','AC Milan','Serie A','IT','Europe/Rome','Serie A match preview TV'],
   ['uefa.com','UEFA','UEFA Champions League','','Europe/Zurich','Champions League fixtures kick-off times live'],
@@ -245,6 +247,17 @@ export async function researchRound({store, desk, now, rows, topics = topicChoic
       const result = await desk.search(query);
       searches++;
       const reports = selectReports(result, topic, now);
+      if (topic.host === 'nbcsports.com') {
+        // The match table is often beyond the first prose excerpt. The same
+        // search provides it without a second fetch or a paid extraction call.
+        const additions = usBroadcastTips(result,rows,now);
+        pages += reports.length;
+        received += additions.length;
+        if (additions.length) {
+          data.fixtures = [...additions,...data.fixtures.filter(m=>!additions.some(n=>n.id===m.id))].slice(0,100);
+        }
+        continue;
+      }
       if (!reports.length) continue;
       pages += reports.length;
       const fingerprint = fixtureId('page', [topic.host, reports]);
