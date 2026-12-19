@@ -377,7 +377,11 @@ test('memory pressure retains a preferred signed clip until its preference is wi
   } finally { room.clear(); }
 });
 
-test('hard metadata protection wins when all eligible sender cards are preferred', async () => {
+test('hard metadata protection wins when all eligible sender cards are preferred', async t => {
+  // The oldest eligible card must be unambiguous even on a fast machine.
+  // When two cards share a millisecond the room uses clip ID as a tie-breaker.
+  let now = Date.now();
+  t.mock.method(Date,'now',()=>now);
   const identity = await createSourceIdentity();
   const room = createClipRoom();
   const preferred = [], pinned = [];
@@ -389,6 +393,7 @@ test('hard metadata protection wins when all eligible sender cards are preferred
   });
   try {
     for (let i = 0; i < 65; i++) {
+      now++;
       const card = await room.publish('moment', [input('init',0,[1]),input('media',1,[2,i])],
         2000, new AbortController().signal);
       preferred.push(card.clipId);
