@@ -14,6 +14,8 @@ Music in the video is [“Everybody Knows” by Ezzye](https://soundcloud.com/ez
 
 One kick for promotion. On [Home](https://www.sameend.com/) press **Play sample room**. Watch from behind the goal, pick **Goal** or **Save**, then see the replay. **Challenge a friend** sends just your prediction. The [match is real](apps/family-pilot/assets/sample/CREDITS.md). Sample chat is fictional and your replies stay in the sample.
 
+To share the challenge publicly, post [sameend.com](https://www.sameend.com/). [Campaign links](https://www.sameend.com/?utm_source=matchday) also work. A visitor can play without a host or an invitation. Send private room links separately, exactly as copied. [Social link examples and checks](docs/verification/social-challenge-links-20261219.md).
+
 Use the magnifying glass to [search listed rooms](https://www.sameend.com/rooms/) by name, host or topic. Click the title for a public link or **Open room** to see your entry options. A public listing can appear in web search. Posts and private invitations stay out of the search page.
 
 ## Try it with a friend

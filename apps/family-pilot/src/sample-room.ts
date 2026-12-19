@@ -1,12 +1,30 @@
 import {bar,bounce,drawMatch,kick,overLine,replayLength,replayTime,shotLength} from './sample-match';
 
 export type Verdict='goal'|'out';
-// An older challenge always opens the illustrated penalty it was sent from.
 export const penaltyCall=(hash:string):Verdict|undefined=>hash==='#kick=goal'?'goal':hash==='#kick=save'?'out':undefined;
 export const penaltyLink=(call:Verdict)=>'https://www.sameend.com/#kick='+(call==='goal'?'goal':'save');
+// An older challenge always opens the illustrated penalty it was sent from.
 export const challengeCall=(hash:string):Verdict|undefined=>hash==='#call=goal'?'goal':hash==='#call=out'?'out':undefined;
 // Never copy the current URL. It could be a room invitation, a follow receipt or a hosting key.
 export const challengeLink=(call:Verdict)=>'https://www.sameend.com/#call='+(call==='goal'?'goal':'out');
+// Only the sample ignores these query names. Room handlers still see the original address.
+const trackingKeys=new Set([
+ 'fbclid','fb_action_ids','fb_action_types','fb_ref','fb_source','mibextid','igsh','igshid','ig_rid',
+ 'twclid','ref_src','ref_url','ttclid','_r','_t','li_fat_id','trk','rdt_cid','epik','scclid','si',
+ 'gclid','gclsrc','dclid','gbraid','wbraid','gad_source','gad_campaignid','srsltid','msclkid','mc_cid','mc_eid',
+]);
+export function sampleRoute(search:string,hash:string):{recorded:boolean;call?:Verdict}|undefined{
+ if(search){
+  const keys=[...new URLSearchParams(search).keys()];
+  if(!keys.length||keys.some(key=>!/^utm_[a-z0-9_]+$/i.test(key)&&!trackingKeys.has(key.toLowerCase())))return;
+ }
+ if(!hash)return {recorded:true};
+ const illustrated=challengeCall(hash);
+ if(illustrated)return {recorded:false,call:illustrated};
+ const call=penaltyCall(hash);
+ if(call)return {recorded:true,call};
+}
+
 type Stage='shot'|'vote'|'replay'|'result';
 type SampleOptions={
  start():void;
@@ -27,8 +45,7 @@ export function mountSampleRoom(options:SampleOptions){
  const progress=find<HTMLProgressElement>('progress'),score=find('score'),share=find<HTMLButtonElement>('share');
  const manual=find<HTMLInputElement>('url'),shareNote=find('share-note'),title=find('title');
  const cheers=find('cheers'),react=find('react'),input=find<HTMLInputElement>('message');
- const legacy=()=>!location.search?challengeCall(location.hash):undefined;
- const incoming=()=>options.incoming??legacy()??(!location.search?penaltyCall(location.hash):undefined);
+ const currentRoute=()=>sampleRoute(location.search,location.hash);
  let recorded=true,request=0,muted=false,reaction=0;
  const verdictLabel=(answer:Verdict)=>answer==='goal'?'Goal':recorded?'Save':'No goal';
  let phase:Stage='shot',call:Verdict|undefined,other:Verdict|undefined;
@@ -250,8 +267,9 @@ export function mountSampleRoom(options:SampleOptions){
  find('start').onclick=()=>{dialog.close();options.start()};
  const opener=find<HTMLButtonElement>('open');
  function updateCard(){
-  const challenge=incoming(),illustration=!!legacy();
-  if(dialog?.open&&recorded===illustration)dialog.close();
+  const route=currentRoute(),illustration=route?.recorded===false;
+  const challenge=options.incoming??route?.call;
+  if(dialog?.open&&(!route||recorded!==route.recorded||other!==challenge))dialog.close();
   opener.toggleAttribute('data-film',!illustration);
   opener.setAttribute('aria-label','Play sample room. '+(illustration?'Was it in?':'Goal or save?'));
   opener.querySelector('.sample-hook')!.firstChild!.nodeValue=illustration?'Was it in':'Goal or save';
@@ -260,17 +278,16 @@ export function mountSampleRoom(options:SampleOptions){
   comments[0].lastChild!.nodeValue=illustration?' Last kick…':' Save this and we’re up.';
   comments[1].lastChild!.nodeValue=illustration?' Come on Reds! 🔴':' Can’t watch 🙈';
   find('kicker').textContent=challenge?'A friend’s call · Sample room':'Sample room';
-  const hasRoute=!!location.search||!!location.hash&&!challenge;
-  find('card').hidden=hasRoute;
-  if(hasRoute&&dialog?.open)dialog.close();
+  find('card').hidden=!route;
  }
  updateCard();
  window.addEventListener('hashchange',updateCard);
  window.addEventListener('popstate',updateCard);
  window.addEventListener('pagehide',()=>{if(dialog.open)dialog.close();close()});
  opener.onclick=()=>{
-  if(dialog.open)return;
-  recorded=!legacy();other=incoming();active++;dialog.showModal();dialog.scrollTop=0;
+  const route=currentRoute();
+  if(!route||dialog.open)return;
+  recorded=route.recorded;other=options.incoming??route.call;active++;dialog.showModal();dialog.scrollTop=0;
   canvas.hidden=recorded;film.hidden=!recorded;
   title.textContent=recorded?'One save from promotion':'Was it in?';
   find('out').textContent=recorded?'Save':'No goal';
