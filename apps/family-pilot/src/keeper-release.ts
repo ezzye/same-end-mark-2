@@ -19,9 +19,9 @@ export const sourceUrl: string | null = "https://github.com/ezzye/same-end-sourc
 
 export const keeperRelease: KeeperRelease | null = {
   mac: {
-    version: "0.1.2",
-    url: s3Downloads + "Same-End-Room-Keeper-0.1.2-mac-arm64.dmg",
-    sha256: "9632d9fdfa85a469ca877a90e0a8e0d67080910e7ad79b3c6efd3f787afde785",
+    version: "0.1.3",
+    url: s3Downloads + "Same-End-Room-Keeper-0.1.3-mac-arm64.dmg",
+    sha256: "c2497764dd8501e2f30de496eb001e51890408ec63cdd9d7a0cf18c3de05c9d3",
     signing: "ad-hoc",
   },
   android: {

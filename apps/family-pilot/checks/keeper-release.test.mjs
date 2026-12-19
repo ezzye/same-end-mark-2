@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {build} from 'esbuild';
-import {downloads} from '../../room-keeper/src/update-check.mjs';
+import {downloads,newestKeeper} from '../../room-keeper/src/update-check.mjs';
 const built=await build({entryPoints:['src/keeper-release.ts'],bundle:true,format:'esm',write:false});
 const {keeperRelease,validKeeperRelease,showKeeperRelease}=await import('data:text/javascript;base64,'+Buffer.from(built.outputFiles[0].text).toString('base64'));
 class Element{constructor(tag){this.tagName=tag;this.children=[];this.textContent='';this.hidden=false;}
@@ -13,6 +13,13 @@ const sum='a'.repeat(64),release={
   mac:{version:'0.1.4',url:downloads+'Same-End-Room-Keeper-0.1.4-mac-arm64.dmg',sha256:sum,signing:'ad-hoc'},
   windows:{version:'0.1.3',url:downloads+'Same-End-Room-Keeper-0.1.3-win-x64.exe',sha256:sum,signing:'unsigned'}};
 
+test('the Mac tray and Home agree on the update from Keeper 0.1.2',()=>{
+  const mac=keeperRelease.mac;
+  const note={installers:{'darwin-arm64':{version:mac.version,file:new URL(mac.url).pathname.split('/').at(-1),sha256:mac.sha256}}};
+  assert.deepEqual(newestKeeper(note,'0.1.2','darwin','arm64'),{version:mac.version,url:mac.url,sha256:mac.sha256});
+  assert.equal(newestKeeper(note,mac.version,'darwin','arm64'),null);
+  assert.equal(newestKeeper(note,'0.1.2','win32','x64'),null);
+});
 test('nothing is offered until a release is published',()=>{
   const area=new Element('div');showKeeperRelease(area,null,false);
   assert.equal(area.hidden,true);assert.deepEqual(area.children,[]);

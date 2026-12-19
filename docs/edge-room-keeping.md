@@ -45,6 +45,12 @@ At the hidden prompt, paste a **pairing link** that you just created. Do not put
 
 Use **Ctrl+C** to stop serving. From `apps/family-pilot`, run `npm run keep:device` again to resume. Use **Remove** in the owner's room to revoke it. If you already have a compatible Playwright Chromium installed, `npm run keep:device -- --chromium` selects that browser. The release checks use Chrome. There is no auto-start or hosted copy.
 
+## Use the Mac app with the window closed
+
+On Apple silicon, follow the [Room Keeper setup and update guide](../apps/room-keeper/README.md). In the app, use **Room → Your lasting pages** to paste the one-use pairing link. Choose **Keep this room in this app**, then **Keep on this device**. Wait for the saved count on the original device before closing its browser. The app can run from the menu bar with its window closed. The Mac must stay awake and online.
+
+When updating from 0.1.2 to 0.1.3, replace only the app and keep the same profile. On reopening, check the saved count and try a fresh visitor invitation. [See the release checks](../apps/room-keeper/RELEASE-0.1.3.md).
+
 ## What lives on each device
 
 | What lasts | Where it lives |

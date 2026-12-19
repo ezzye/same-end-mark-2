@@ -1,4 +1,5 @@
 /** Local Chrome owner -> native Electron keeper -> fresh Chrome viewer. Uses only temporary profiles and synthetic text. */
+import {freshInvitation} from './fresh-invitation-browser.mjs';
 import {clickChatPost} from './test-nickname.mjs';
 import assert from 'node:assert/strict';
 import {mkdtemp,rm,mkdir,readFile,writeFile} from 'node:fs/promises';
@@ -57,7 +58,7 @@ try{
     window.videoHandoffs=[];
     document.addEventListener('play',event=>{if(event.target instanceof HTMLVideoElement)window.hostVideoPlayEvents++;},true);
     Object.defineProperty(navigator,'canShare',{value:()=>true});
-    Object.defineProperty(navigator,'share',{value:async data=>{
+    Object.defineProperty(navigator,'share',{configurable:true,value:async data=>{
       const file=data.files?.[0];
       const hash=file&&Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',await file.arrayBuffer())),b=>b.toString(16).padStart(2,'0')).join('');
       window.videoHandoffs.push({keys:Object.keys(data),hash});
@@ -65,15 +66,23 @@ try{
   });
   ownerPage=await ownerContext.newPage();ownerPage.setDefaultTimeout(9000);
   await ownerPage.goto(base);stage='owner create';
-  await ownerPage.locator('#lasting-pages > summary').click();await ownerPage.fill('#page-name','A private family page');await ownerPage.click('#page-create');
+  await ownerPage.locator('button[data-view-target="entry"]').first().click();
+  await ownerPage.locator('#lasting-pages > summary').click();await ownerPage.fill('#page-name','An unlisted family page');
+  // The generated fixtures can be shared. Unlock sharing without listing the room (ADR-127).
+  await ownerPage.check('#page-undertaking');assert(!await ownerPage.isChecked('#page-list-public'));
+  await ownerPage.click('#page-create');
   await wait(()=>ownerPage.inputValue('#invite-output').then(x=>x.includes('#go=')),'private page invitation absent');
-  invite=await ownerPage.inputValue('#invite-output');room=new URL(invite).hash.slice('#go='.length).split('.')[0];
+  invite=await freshInvitation(ownerPage);
+  const guestInvite=await freshInvitation(ownerPage);
+  assert.ok(guestInvite!==invite);
+  room=new URL(invite).hash.slice('#go='.length).split('.')[0];
   assert.match(room,/^[A-Za-z0-9_-]{22}$/);
   stage='owner posts';
   await ownerPage.fill('#chat-name','Room owner');await ownerPage.fill('#chat-text',fixture);await clickChatPost(ownerPage);
   await wait(async()=>{const r=await fetch(base+'api/page',{method:'POST',body:JSON.stringify({action:'head',roomId:room}),headers:{'content-type':'application/json'}});return (await r.json()).revision>=2;},'Owner post missing from coordinator');
   stage='keeper attaches';
   ({launch:native,page:keeperPage}=await launchKeeper(base));
+  await keeperPage.locator('button[data-view-target="entry"]').first().click();
   await keeperPage.locator('#lasting-pages > summary').click();await keeperPage.fill('#keeper-invitation',invite);await keeperPage.click('#keeper-attach');
   await wait(()=>keeperHas(room),'Keeper did not receive signed content',36000);
   assert(await keeperPage.locator('#room-timeline').getByText(fixture,{exact:true}).count());
@@ -115,7 +124,7 @@ try{
   await wait(()=>keeperPage.locator('#room-timeline').getByText(fixture,{exact:true}).count(),'Keeper did not automatically reopen the attached room');
   stage='friend joins keeper after owner leaves';
   chrome=await chromium.launch(browserOptions);
-  const friend=await chrome.newContext();await friend.addInitScript(installObservedPreviewBlobs);friendPage=await friend.newPage();friendPage.setDefaultTimeout(12000);await friendPage.goto(invite);
+  const friend=await chrome.newContext();await friend.addInitScript(installObservedPreviewBlobs);friendPage=await friend.newPage();friendPage.setDefaultTimeout(12000);await friendPage.goto(guestInvite);
   await wait(()=>friendPage.locator('#room-timeline').getByText(fixture,{exact:true}).count(),'Fresh visitor did not receive the saved post',36000);
   stage='fresh visitor sees decoded photo and deliberately plays video';
   const photoSelector='[data-saved-post="'+ids.photo+'"]:visible, [data-entry-type="programme-still"][data-still-id="'+ids.photo.slice(6)+'"]:visible';
@@ -151,7 +160,7 @@ try{
     return {decodedFrames:v.getVideoPlaybackQuality().totalVideoFrames,movingPixels,audioTracks,audioDecodedBytes:v.webkitAudioDecodedByteCount??0,width:v.videoWidth,height:v.videoHeight};
   });
   assert(media.movingPixels>0 && (media.audioDecodedBytes>0||media.audioTracks>0));
-  stage='fresh visitor opens a post link issued while the owner is away';
+  stage='a member post link requires approval while the owner is away';
   const shareCard=friendPage.locator(clipSelector).first();
   await shareCard.getByRole('button',{name:'Share post link',exact:true}).click();
   const dialog=friendPage.getByRole('dialog',{name:'Share post'});
@@ -167,17 +176,22 @@ try{
   assert.match(sourceKey,/^[A-Za-z0-9_-]{43}$/);
   const legacy=new URL(base);
   legacy.hash=new URLSearchParams({page:'1',room,source:sourceKey,join:shortToken,mode:'semk2-room/1',post:longRef}).toString();
-  for(const [href,ref] of [[exact,exactPost],[legacy.href,longRef]]){
+  // A member's link identifies the post, but cannot admit an unknown visitor (ADR-128).
+  for(const href of [exact,legacy.href]){
     const targetContext=await chrome.newContext(),target=await targetContext.newPage();
     await target.goto(href);
-    await wait(()=>target.locator('[data-saved-post="'+ids.clip+'"][aria-current="true"][data-shared-post="'+ref+'"]').count(),'Shared post did not open the targeted archive row',30000);
+    await target.locator('#directory-rooms').getByRole('button',{name:'Ask to follow',exact:true}).waitFor();
+    assert(!await target.isVisible('#session-panel'));
+    assert.equal(await target.locator('[data-saved-post]').count(),0);
+    assert.equal(await target.getByText(fixture,{exact:true}).count(),0);
     await targetContext.close();
   }
   assert(requestLocations.flat().every(location=>!location.includes('#')&&!location.includes(shortToken)&&!location.includes(sourceKey)),
     'Invitation credentials appeared in an HTTP request URL or referrer');
   stage='returning owner prunes photo';
   ownerContext=await sourceProfile();ownerPage=await ownerContext.newPage();ownerPage.setDefaultTimeout(10000);await ownerPage.goto(base);
-  await ownerPage.locator('#lasting-pages > summary').click();await ownerPage.click('#page-return');
+  await ownerPage.locator('button[data-view-target="entry"]').first().click();
+  await ownerPage.click('#page-return');
   const manage=ownerPage.locator(photoSelector).first().locator('.kept-actions');
   await manage.locator('summary').click();
   ownerPage.once('dialog',dialog=>dialog.accept());await manage.getByRole('button',{name:'Remove',exact:true}).click();
@@ -188,8 +202,8 @@ try{
     chrome:chrome.version(),electron:await native.evaluate(()=>process.versions.electron),webBundleSha256:bundle,
     packageSha256:mounted?await fileHash(process.env.KEEPER_TEST_DMG):process.env.KEEPER_TEST_INSTALLER?await fileHash(process.env.KEEPER_TEST_INSTALLER):null,
     installedExecutableSha256:installedBinary?await fileHash(installedBinary):null,
-    ownerProcessClosed:true,actualElectronRestarts:1,mountedMacDMG:mounted,restoredFromDisk:true,freshVisitor:true,
-    hostVideoPlayEvents:0,ownerPrivateVideoFilesOnlyWithConsentOff:true,decodedPhotoHash:true,decodedVideoHash:true,media,ownerReturned:true,prunedPhotoRemovedOnKeeperAndVisitor:true,shortExactPostLinkFromOfflineRoom:true,legacyExactPostLinkFromOfflineRoom:true,noInvitationCredentialsInRequestLocations:true,loginItemChanged:false};
+    ownerProcessClosed:true,actualElectronRestarts:1,mountedMacDMG:mounted,restoredFromDisk:true,freshVisitor:true,memberLinksRequireApproval:true,
+    hostVideoPlayEvents:0,ownerPrivateVideoFilesOnlyWithConsentOff:true,decodedPhotoHash:true,decodedVideoHash:true,media,ownerReturned:true,prunedPhotoRemovedOnKeeperAndVisitor:true,shortMemberLinkGated:true,legacyMemberLinkGated:true,noInvitationCredentialsInRequestLocations:true,loginItemChanged:false};
   if(process.env.KEEPER_TEST_RECEIPT)await writeFile(process.env.KEEPER_TEST_RECEIPT,JSON.stringify(receipt,null,2)+'\n',{flag:'wx',mode:0o600});
   console.log(JSON.stringify(receipt));
 }catch(e){
@@ -198,5 +212,6 @@ try{
     storage:(document.querySelector('#page-controls')?.textContent??'').slice(-180),
     rows:Array.from(document.querySelectorAll('#room-timeline > li')).map(x=>({kind:x.dataset.savedPost?.split(':')[0]||x.dataset.entryType,hidden:x.hidden,images:x.querySelectorAll('img').length,videos:x.querySelectorAll('video').length})),keepers:typeof window.sameEndKeeper,
   })).catch(()=>({}));
-  console.error(JSON.stringify({stage,diagnostics,error:String(e.message).split('\n')[0]}));process.exitCode=1;
+  const message=String(e.message).split('\n')[0].replace(/https?:\/\/\S+/g,'[site]').replace(/[\w-]{22,}/g,'[redacted]');
+  console.error(JSON.stringify({stage,diagnostics,error:message}));process.exitCode=1;
 }finally{await native?.close().catch(()=>{});await chrome?.close().catch(()=>{});await ownerContext?.close().catch(()=>{});await control.close();if(mounted)execFileSync('hdiutil',['detach',join(profile,'mounted')],{stdio:'ignore'});await rm(profile,{recursive:true,force:true});}
