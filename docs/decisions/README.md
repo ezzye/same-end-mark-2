@@ -189,3 +189,5 @@ These decisions are proposed for Mark 2. “Accepted baseline” means the docum
 - [ADR-152 · Keeping and pairing devices](152-keeping-and-pairing.md)
 - [ADR-153 · The last kick at Wattens](153-last-kick-at-wattens.md)
 - [ADR-154 · Reconnecting a keeper and checking visitors](154-keeper-recovery.md)
+- [ADR-155 · Football on TV on Home](155-football-guide.md)
+- [ADR-156 · An unofficial worldwide football feed](156-world-football.md)

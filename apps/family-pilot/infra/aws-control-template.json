@@ -53,6 +53,32 @@
       "Default": "[]",
       "Description": "JSON array of up to eight exact HTTPS frontend origins."
     },
+    "FootballCollection": {
+      "Type": "String",
+      "Default": "off",
+      "AllowedValues": ["off", "open", "deepseek"],
+      "Description": "Shared unofficial football guide. Optional private collector reads open fixtures and can use prepaid DeepSeek for public text only."
+    },
+    "FootballFeed": {
+      "Type": "String",
+      "Default": "",
+      "MaxLength": 512,
+      "AllowedPattern": "(|https://[^@?# ]+)",
+      "Description": "Optional operator-approved HTTPS endpoint for the daily text guide."
+    },
+    "FootballWorldKey": {
+      "Type": "String",
+      "Default": "",
+      "MaxLength": 256,
+      "NoEcho": true,
+      "Description": "Optional server-only World Sports API key for UK and Irish football listings."
+    },
+    "FootballScoreboard": {
+      "Type": "String",
+      "Default": "0",
+      "AllowedValues": ["0", "1"],
+      "Description": "Use ESPN football results and region-tagged channels only where authorised."
+    },
     "PublicCreationEnabled": {
       "Type": "String",
       "Default": "false",
@@ -319,6 +345,13 @@
               "Version": "2012-10-17",
               "Statement": [
                 {
+                  "Fn::If": ["CollectFootball", {
+                    "Effect": "Allow",
+                    "Action": "lambda:InvokeFunction",
+                    "Resource": {"Fn::GetAtt": ["FootballCollector", "Arn"]}
+                  }, {"Ref": "AWS::NoValue"}]
+                },
+                {
                   "Sid": "SendReportAlertsToOwnerMailbox",
                   "Effect": "Allow",
                   "Action": "ses:SendEmail",
@@ -490,6 +523,18 @@
             },
             "WS_ENDPOINT": {
               "Fn::Sub": "https://${WsApi}.execute-api.${AWS::Region}.${AWS::URLSuffix}/pilot"
+            },
+            "PILOT_FOOTBALL_WORKER": {
+              "Fn::If": ["CollectFootball", {"Ref": "FootballCollector"}, {"Ref": "AWS::NoValue"}]
+            },
+            "PILOT_FOOTBALL_FEED": {
+              "Ref": "FootballFeed"
+            },
+            "PILOT_FOOTBALL_WORLD_KEY": {
+              "Ref": "FootballWorldKey"
+            },
+            "PILOT_FOOTBALL_ESPN": {
+              "Ref": "FootballScoreboard"
             },
             "PILOT_HOLDER_LOOKUP": {
               "Ref": "HolderLookupEnabled"
@@ -937,6 +982,61 @@
         "InvokedViaFunctionUrl": true
       }
     },
+    "FootballCollectorLog": {
+      "Type": "AWS::Logs::LogGroup",
+      "Condition": "CollectFootball",
+      "Properties": {
+        "LogGroupName": {"Fn::Sub": "/aws/lambda/${AWS::StackName}-football"},
+        "RetentionInDays": 7
+      }
+    },
+    "FootballCollectorRole": {
+      "Type": "AWS::IAM::Role",
+      "Condition": "CollectFootball",
+      "Properties": {
+        "AssumeRolePolicyDocument": {
+          "Version": "2012-10-17",
+          "Statement": [{"Effect": "Allow", "Principal": {"Service": "lambda.amazonaws.com"}, "Action": "sts:AssumeRole"}]
+        },
+        "Policies": [{
+          "PolicyName": "football-calendar-only",
+          "PolicyDocument": {
+            "Version": "2012-10-17",
+            "Statement": [
+              {
+                "Effect": "Allow",
+                "Action": ["dynamodb:GetItem", "dynamodb:PutItem"],
+                "Resource": {"Fn::GetAtt": ["State", "Arn"]},
+                "Condition": {"ForAllValues:StringLike": {"dynamodb:LeadingKeys": ["FOOTBALL#*"]},
+                              "Null": {"dynamodb:LeadingKeys": "false"}}
+              },
+              {
+                "Effect": "Allow",
+                "Action": ["logs:CreateLogStream", "logs:PutLogEvents"],
+                "Resource": {"Fn::GetAtt": ["FootballCollectorLog", "Arn"]}
+              }
+            ]
+          }
+        }]
+      }
+    },
+    "FootballCollector": {
+      "Type": "AWS::Lambda::Function",
+      "Condition": "CollectFootball",
+      "Properties": {
+        "FunctionName": {"Fn::Sub": "${AWS::StackName}-football"},
+        "Role": {"Fn::GetAtt": ["FootballCollectorRole", "Arn"]},
+        "Runtime": "nodejs22.x",
+        "Handler": "football-collection.handler",
+        "MemorySize": 256,
+        "Timeout": 210,
+        "Code": {"S3Bucket": {"Ref": "ArtifactBucket"}, "S3Key": {"Ref": "ArtifactKey"}},
+        "Environment": {"Variables": {
+          "TABLE_NAME": {"Ref": "State"},
+          "DEEPSEEK_API_KEY": {"Fn::If": ["ResearchFootball", {"Ref": "DeepseekKey"}, {"Ref": "AWS::NoValue"}]}
+        }}
+      }
+    },
     "WebSourceSweepLog": {
       "Type": "AWS::Logs::LogGroup",
       "Condition": "HasWebSourceStorage",
@@ -1226,6 +1326,8 @@
     }
   },
   "Conditions": {
+    "CollectFootball": {"Fn::Not": [{"Fn::Equals": [{"Ref": "FootballCollection"}, "off"]}]},
+    "ResearchFootball": {"Fn::Equals": [{"Ref": "FootballCollection"}, "deepseek"]},
     "TurnEnabled": {
       "Fn::Not": [
         {

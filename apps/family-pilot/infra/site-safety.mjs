@@ -3,6 +3,7 @@
 // The switch records which rooms are off Home or closed and which person keys are refused. The coordinator consults
 // that record; it cannot remove anything from a person's own device.
 import {createHash,randomBytes,timingSafeEqual} from 'node:crypto';
+import {footballInbox} from './football-feedback.mjs';
 
 const DAY_MS=86_400_000;
 const SITE='SITE', REPORTS='REPORTS', ALERT='REPORT-ALERT';
@@ -23,6 +24,7 @@ const digest=value=>createHash('sha256').update(String(value)).digest();
  */
 export function makeSiteSafety({notes,read,now=Date.now,ownerKey,alert}={}){
  if(!notes)return;
+ const tips=footballInbox({notes,ownerKey,now});
  const ownerHash=typeof ownerKey==='string'&&/^[A-Za-z0-9_-]{43,128}$/.test(ownerKey)?digest(ownerKey):undefined;
  const owner=key=>!!ownerHash&&typeof key==='string'&&key.length<=128&&timingSafeEqual(digest(key),ownerHash);
  let cached,cachedAt=-Infinity;
@@ -107,6 +109,7 @@ export function makeSiteSafety({notes,read,now=Date.now,ownerKey,alert}={}){
  return {
   /** True when the owner's secret is set, so the owner page can work. */
   hasOwner:!!ownerHash,
+  tips,
   state,
   roomOff,
   roomClosed,
@@ -166,9 +169,11 @@ export function makeSiteSafety({notes,read,now=Date.now,ownerKey,alert}={}){
    }else if(body.action==='owner-dismiss'){
     if(!reportId(body.id))throw Error('Invalid owner request');
     await changeReports(body.id);
+   }else if(body.action==='owner-football-dismiss'&&tips){
+    await tips.dismiss(body.id);
    }else if(body.action!=='owner-reports')throw Error('Invalid owner request');
-   const [reports,site]=await Promise.all([ownerReports(),state(true)]);
-   return {status:200,data:{reports,...view(site)}};
+   const [reports,site,football]=await Promise.all([ownerReports(),state(true),tips?.read().catch(()=>undefined)]);
+   return {status:200,data:{reports,...view(site),...(football?.length?{football}:{})}};
   },
  };
 }
