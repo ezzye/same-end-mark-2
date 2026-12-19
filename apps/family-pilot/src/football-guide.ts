@@ -67,7 +67,13 @@ export function mountFootballGuide({origin, setup, canHost}:Mount) {
     const names = rows.flatMap(row => [...stations(row,selected),
       ...(worldwide && !exact.checked ? leadsFor(row,selected) : [])].map(station => station.name));
     const reached = new Set(rows.flatMap(row => [...Object.keys(row.tv), ...leadsFor(row,'').map(s=>s.code)]));
-    element('count').textContent = selected ? 'TV in ' + marketName(selected) : reached.size ?
+    const localLinks = Array.from(guide!.querySelectorAll<HTMLAnchorElement>('[data-schedule]'));
+    for (const link of localLinks) {
+      link.hidden = selected ? link.dataset.schedule !== selected : link.hasAttribute('data-local');
+    }
+    element('schedule-label').hidden = !localLinks.some(link=>!link.hidden);
+    const region = selected === 'GB' ? 'the UK' : selected === 'US' ? 'the US' : selected && marketName(selected);
+    element('count').textContent = selected ? 'TV in ' + region : reached.size ?
       reached.size + (reached.size === 1 ? ' TV market' : ' TV markets') : '';
     options(channel, copy.channels, sorted([channel.value, ...names]), channel.value);
     options(league, copy.competitions, sorted([league.value, ...rows.map(row => row.league)]), league.value);

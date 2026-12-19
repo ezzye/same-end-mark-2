@@ -4,6 +4,7 @@ import {mergeFixtures} from './football-guide.mjs';
 import {pairingKey, reconcileOpen, selectionWindow} from './football-selection.mjs';
 import {deepseekDesk, researchRound} from './football-research.mjs';
 import {dayKey, QUEUE} from './football-published.mjs';
+import {withClubBroadcast} from './football-club-reports.mjs';
 
 const hour = 3600_000;
 export function addResearch(fixtures, research) {
@@ -11,6 +12,9 @@ export function addResearch(fixtures, research) {
   const rows = fixtures.map(row => picks.has(row.id) ? {...row,pick:true} : row);
   for (const addition of research.fixtures) {
     const index = rows.findIndex(row => pairingKey(row) === pairingKey(addition) && Math.abs(row.at-addition.at) < 4*DAY);
+    if (addition.id.startsWith('broadcast-') && (index < 0 || rows[index].dateOnly || rows[index].tv.US?.length ||
+        rows[index].at !== addition.at || rows[index].at <= addition.researched ||
+        !rows[index].sources.some(s=>s === 'OpenFootball' || s === 'OpenLigaDB'))) continue;
     if (index === -1) { rows.push(addition); continue; }
     const row = rows[index];
     if (row.state !== 'scheduled' || (!row.dateOnly && row.at !== addition.at)) continue;
@@ -47,7 +51,7 @@ export async function publishDays({store, now, rows, partial = false, provisiona
 
 export async function collectCalendar({store, now, desk, load = openFixtures, edition = selectionWindow(now)}) {
   const sources = await load({store, now});
-  const baseline = mergeFixtures(reconcileOpen(sources.fixtures,edition), edition);
+  const baseline = mergeFixtures(reconcileOpen(sources.fixtures,edition), edition).map(withClubBroadcast);
   const partial = sources.failed.length === sources.total;
   // The first reader can see public fixtures while optional research is still running.
   await publishDays({store,now,rows:baseline,partial,provisional:true});

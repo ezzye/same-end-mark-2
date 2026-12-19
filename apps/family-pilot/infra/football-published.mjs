@@ -56,7 +56,7 @@ export function worldReader({store, dispatch, now, fallback, hasFeedback = false
       }
     }
     return {...base, unofficial:true, notice:FOOTBALL_NOTICE, feedback:hasFeedback, updating:busy && !offline,
-      guide:'UTC milliseconds. tv lists reported match channels by country. tips are unconfirmed. leads cover competitions only. For dateOnly use the UTC date and ignore the placeholder time.',
+      guide:'UTC milliseconds. tv lists reported match channels by country. tips are unconfirmed. leads cover competitions. everyGame marks a provider offering the entire round or season. For dateOnly use the UTC date and ignore the placeholder time.',
       partial:base.partial || offline || (!fresh && !busy), leads,
       ...(base.fixtures.some(row => row.sources.includes('OpenLigaDB')) ? {licence:ODBL} : {})};
   };

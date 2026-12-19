@@ -1424,6 +1424,10 @@ body[data-view="board"] .se-header .se-theme{width:44px;min-height:44px}
 #football-guide .fg-lead{font-size:14px;line-height:1.45;color:var(--soft);padding-top:8px}
 #football-guide .fg-lead a,.fg-note a{color:var(--u-accent);text-underline-offset:3px}
 #football-guide .fg-lead strong{color:var(--floodlight)}
+#football-guide .fg-offer{
+  display:inline-block;margin:1px 0 2px 8px;color:var(--soft);border:1px solid currentColor;
+  padding:1px 6px;border-radius:5px;font-size:12px;line-height:1.4;font-weight:600
+}
 #football-guide .fg-lead p+p{margin-top:4px}
 #football-guide .fg-lead summary{display:flex;min-height:44px;font:650 14px/1.2 var(--body);color:var(--u-accent);padding:6px 0}
 #football-guide .fg-lead summary::after{display:none}
@@ -1671,10 +1675,14 @@ body[data-view="board"] .se-header .se-theme{width:44px;min-height:44px}
     <div id="fg-matches"></div>
     <button type="button" id="fg-more" hidden></button>
     <div class="fg-links">
-      <span>Check TV schedules</span>
-      <a href="https://www.skysports.com/watch/football-on-sky" target="_blank" rel="noreferrer">Sky Sports (UK)</a>
-      <a href="https://play.virginmediatelevision.ie/live/" target="_blank" rel="noreferrer">Virgin Media Play (IE)</a>
-      <a href="https://www.peacocktv.com/sports/premier-league" target="_blank" rel="noreferrer">Peacock (US)</a>
+      <span id="fg-schedule-label">Check TV schedules</span>
+      <a data-schedule="GB" href="https://www.skysports.com/watch/football-on-sky" target="_blank" rel="noreferrer">Sky Sports (UK)</a>
+      <a data-schedule="GB" data-local hidden href="https://www.tntsports.co.uk/football/premier-league/" target="_blank" rel="noreferrer">TNT Sports (UK)</a>
+      <a data-schedule="IE" href="https://play.virginmediatelevision.ie/live/" target="_blank" rel="noreferrer">Virgin Media Play (IE)</a>
+      <a data-schedule="IE" data-local hidden href="https://premiersportsireland.com/" target="_blank" rel="noreferrer">Premier Sports (IE)</a>
+      <a data-schedule="US" href="https://www.peacocktv.com/sports/premier-league" target="_blank" rel="noreferrer">Peacock (US)</a>
+      <a data-schedule="AU" data-local hidden href="https://www.stan.com.au/watch/sport/football/premier-league" target="_blank" rel="noreferrer">Stan Sport (AU)</a>
+      <a data-schedule="NZ" data-local hidden href="https://www.sky.co.nz/sports/football" target="_blank" rel="noreferrer">Sky Sport (NZ)</a>
       <a id="fg-data" target="_blank" rel="noreferrer" hidden></a>
     </div>
     <p class="fg-note">Listings vary by country. Local restrictions and subscriptions may apply.</p>

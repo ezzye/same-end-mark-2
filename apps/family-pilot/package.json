@@ -9,7 +9,7 @@
     "start": "node server.mjs",
     "preview:football": "node scripts/preview-football.mjs",
     "preview:world": "node scripts/preview-world.mjs",
-    "test:world": "node --test checks/football-world.test.mjs && node checks/football-world-browser.mjs",
+    "test:world": "node --test checks/football-world.test.mjs checks/football-bulletins.test.mjs && node checks/football-world-browser.mjs",
     "test:football": "node --test checks/football-guide.test.mjs && node checks/football-guide-browser.mjs",
     "keep:device": "node scripts/keep-device.mjs",
     "test:devices": "node checks/room-device-choice-browser.mjs && node checks/room-devices-browser.mjs && node checks/room-devices-browser.mjs --headless-device",

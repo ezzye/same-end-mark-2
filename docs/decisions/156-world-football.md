@@ -24,6 +24,10 @@ Only public football facts and fixed source queries go to DeepSeek. A viewer's q
 
 Anyone can send a missing fixture or correction for manual review. Keep the date, teams, optional country, category and short note in a private inbox. Rate-limit submissions. Only the authenticated site owner can read and dismiss them. Hide entries after 14 days and expire the stored queue. No suggestion changes a public fixture or produces a room moderation alert. The worker cannot read that inbox.
 
+## Rolling coverage after the first selection
+
+On 19 December the first hosted search produced picks and no additional listings. A sample after the dated edition contained no match-level channels. Keep a separate class of broadcaster announcements covering an entire round or season. Such notices can narrow the search without counting as match listings. The calendar can also carry a dated club announcement when the ordered teams and timed fixture agree. A scheduled US match can receive an unconfirmed tip from a recent NBC Sports table returned by DeepSeek Search. Keep the search and spend limits unchanged. See [evidence and day fields](../../apps/family-pilot/docs/football-bulletins.md).
+
 ## Release evidence
 
 The implementation, editor review, browser tests, Mac qualifications, production feed, broadcaster availability and owner acceptance are separate evidence. No test of this guide establishes the ability or right to receive or share a programme.

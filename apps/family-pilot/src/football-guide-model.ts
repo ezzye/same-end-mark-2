@@ -14,7 +14,8 @@ export function marketName(code:string) {
   return regionNames.get(code)!;
 }
 export const shortMarket = (code:string) => code === 'GB' ? 'UK' : code;
-export type Directory = {source:string; url:string; markets:Record<string,string[]>};
+export type Directory = {source:string; url:string; markets:Record<string,string[]>;
+  everyGame?:Record<string,string>; scope?:'round'|'season'};
 export const providerGuide = (row:Fixture) => directoryFor(row.league, row.at) as Directory | undefined;
 const normal = (value:string) => value.normalize('NFKD').replace(/\p{M}/gu, '').toLowerCase()
   .replace(/['’]/g, '').replace(/[^\p{L}\p{N}+]+/gu, ' ').trim();
@@ -50,13 +51,15 @@ export function stations(row:Fixture, market:string) {
 // These are distinct from the services actually named for this game. Never promote a rights deal to a TV listing.
 export function leadsFor(row:Fixture, market:string) {
   if (['postponed','cancelled','delayed'].includes(row.state)) return [];
-  const directory = providerGuide(row)?.markets ?? {};
+  const coverage = providerGuide(row), directory = coverage?.markets ?? {};
   const codes = market ? [market] : [...new Set([...Object.keys(row.tips || {}),...primaryMarkets,...Object.keys(directory)])];
   return codes.flatMap(code => {
     if (row.tv[code]?.length) return [];
-    const details = row.tips?.[code];
-    const options:string[] = possibleServices(row.league, row.at, row.dateOnly, code, details || directory[code] || []);
-    return options.map(name => ({code,name,specific:!!details && details.includes(name)}));
+    const details = row.tips?.[code], full = coverage?.everyGame?.[code];
+    const options:string[] = full ? [full] :
+      possibleServices(row.league, row.at, row.dateOnly, code, details || directory[code] || [], !!details);
+    return options.map(name => ({code,name,specific:!full && !!details && details.includes(name),
+      scope:full ? coverage?.scope : undefined}));
   });
 }
 
