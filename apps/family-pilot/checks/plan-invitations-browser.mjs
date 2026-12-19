@@ -39,7 +39,12 @@ try {
   browser = await chromium.launch({...launch, timeout:20_000});
   const person = async (timezoneId, viewport = {width:390, height:844}) => {
     const context = await browser.newContext({serviceWorkers:'block', viewport, timezoneId, locale:'en-GB', acceptDownloads:true});
-    await context.grantPermissions(['clipboard-read', 'clipboard-write'], {origin});
+    await context.addInitScript(()=>{
+      let copied='';
+      Object.defineProperty(navigator,'clipboard',{configurable:true,value:{
+        writeText:async text=>{copied=text},readText:async()=>copied
+      }});
+    });
     await context.route(/^https?:/, route => new URL(route.request().url()).origin === origin ? route.continue() : route.abort());
     context.on('request', sent => { if (sent.postData()) traffic.push(sent.postData()); });
     context.on('requestfinished', request => {
@@ -88,7 +93,7 @@ try {
   assert.equal(directory.ok(), true);
   const {plans} = await directory.json();
   assert.ok(Array.isArray(plans) && !plans.some(item => item.title === 'Family quiz'), 'Private plan missing from the public response');
-  await stranger.getByRole('heading', {name:'Live rooms'}).waitFor();
+  await stranger.locator('#directory-heading').waitFor();
   assert.equal(await stranger.locator('#directory-plans .directory-plan-card').count(), 0);
   report.checked.push('A stranger\'s Home did not show the planned room.');
 
@@ -140,6 +145,7 @@ try {
   at('Mum opens her invitation in New York');
   const guest = await open(await person('America/New_York'), link);
   const dialog = guest.locator('#invitation-dialog');
+  assert(await guest.locator('#sample-card').evaluate(card=>card.hidden));
   await dialog.getByRole('heading', {name:'Family quiz', exact:true}).waitFor(wait);
   assert.equal(await dialog.locator('#invitation-when').textContent(), 'Ada invites you · ' + await said(guest, startsAt, 'America/New_York'));
   await dialog.getByText('When the room opens, Come in appears here. Keep this link: it is your way in, once, from this browser.', {exact:true}).waitFor();

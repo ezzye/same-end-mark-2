@@ -28,7 +28,13 @@ try{
   await page.waitForFunction(()=>!document.getElementById('join').disabled);
   return page;
  };
- const page=await open(390);
+ const clean=await open(390);
+ assert(await clean.isVisible('#sample-card'));
+ await clean.close();
+ const tags='?utm_source=matchday&fbclid=fixture&igsh=sample';
+ const page=await open(390,tags);
+ assert(await page.isVisible('#sample-open'),'A tagged Home link must still offer Goal or Save');
+ assert.equal(page.url(),origin+'/'+tags);
  const shown=selector=>page.locator(selector).isVisible();
  assert(await shown('#sample-card'));
  assert(!await shown('#entry-undertaking')&&!await shown('#room-feedback'));
@@ -74,12 +80,14 @@ try{
  assert.equal(await page.evaluate(()=>window.asked),undefined);
  assert.deepEqual(traffic.filter(p=>/rooms|invitation|commentary|transcri|signal/.test(p)),[]);
  await page.click('#sample-exit');assert(!await shown('#room-feedback'));
- const friend=await open(390,new URL(challenge.url).hash);
+ const friend=await open(390,tags+new URL(challenge.url).hash);
  assert.match(await friend.innerText('#sample-kicker'),/friend/i);
  await friend.click('#sample-open');await friend.waitForSelector('#sample-goal');
  assert(!await friend.isVisible('#sample-result'));
  await friend.click('#sample-goal');await friend.waitForSelector('#sample-share');
  assert.match(await friend.innerText('#sample-compare'),/You · Goal.*Friend · Save/);
+ await friend.click('#sample-share');
+ assert.equal(await friend.evaluate(()=>window.sampleHandoff.url),'https://www.sameend.com/#kick=goal');
  await friend.click('#sample-start');
  assert.equal(await friend.evaluate(()=>document.activeElement.id),'entry-room-name');
  assert(!await friend.isChecked('#entry-public'));
@@ -91,15 +99,32 @@ try{
  await friend.click('#leave');await friend.waitForSelector('#room-feedback');
  assert.equal(await friend.getAttribute('#room-feedback','href'),'mailto:sample@example.test?subject=Same%20End%20feedback');
  const before=films.length;
- const legacy=await open(390,'#call=goal');await legacy.click('#sample-open');
+ const legacy=await open(390,'?utm_medium=social#call=goal');await legacy.click('#sample-open');
  assert(await legacy.isVisible('#sample-picture'));assert(!await legacy.isVisible('#sample-film'));
  await legacy.click('#sample-out');await legacy.waitForSelector('#sample-result');
  assert.match(await legacy.innerText('#sample-compare'),/You · No goal.*Friend · Goal/);
  assert.equal(films.length,before);
+ await legacy.click('#sample-share');
+ assert.equal(await legacy.evaluate(()=>window.sampleHandoff.url),'https://www.sameend.com/#call=out');
+ // Changing the incoming prediction closes the previous comparison, even within the same film.
+ await legacy.evaluate(()=>{location.hash='call=out'});
+ await legacy.waitForSelector('#sample-room',{state:'hidden'});
+ await legacy.evaluate(()=>{location.hash='kick=goal'});
+ await legacy.waitForSelector('#sample-open[data-film]');
+ assert.match(await legacy.innerText('#sample-kicker'),/friend/i);
+ await legacy.goBack();
+ await legacy.waitForSelector('#sample-open:not([data-film])');
+ await legacy.evaluate(()=>{location.hash='kick=save&host=invalid'});
+ await legacy.waitForSelector('#sample-card',{state:'hidden'});
+ await legacy.evaluate(()=>document.getElementById('sample-open').click());
+ assert(!await legacy.isVisible('#sample-room'));
+ assert.equal(films.length,before);
+ const mixed=await open(320,tags+'&publicRoom=invalid#kick=goal');
+ assert(!await mixed.isVisible('#sample-open'));
  const direct=await open(320,'?publicRoom=invalid');
  assert(!await direct.isVisible('#sample-open'));
  assert.deepEqual(errors,[]);
- console.log(JSON.stringify({pass:true,engine:browser.browserType().name(),viewports:5,challenge:true,privateStart:true,feedbackAfterUse:true}));
+ console.log(JSON.stringify({pass:true,engine:browser.browserType().name(),viewports:5,challenge:true,taggedHome:true,cleanReshare:true,navigation:true,privateStart:true,feedbackAfterUse:true}));
 }finally{
  await browser?.close();await service.close();
 }

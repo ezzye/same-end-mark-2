@@ -14,6 +14,12 @@ The [source and cut record](../../apps/family-pilot/assets/sample/CREDITS.md) gi
 
 The first and second clips are separate files. A slow tab cannot play through the prediction by mistake. The opening card uses a still. No movie request runs until Play. Pause, sound, exit and a retry are available. Older illustrated challenges remain on their original trajectory so a shared answer keeps its meaning.
 
+## Links from social posts
+
+19 December 2026. One [sample route check](../../apps/family-pilot/src/sample-room.ts) controls both the card and the Play button. A campaign query can accompany Home, an exact `#kick=goal` or `#kick=save`, or an original `#call=goal` or `#call=out`. A change of prediction, film or destination closes a stale comparison.
+
+Only recognised tracking keys qualify. The sample leaves the browser address alone. Directory, invitation and pairing controls still validate the complete original address. See the [examples and regression checks](../verification/social-challenge-links-20261219.md).
+
 ## Boundaries
 
 The two short clips and their poster are fixed, licensed application assets available to anyone. Only these paths are added to the static site. They create no live room, open no camera, make no transcription request and give no member access. The sample chat is local fiction. The share action passes no room ID, private link, name, chat or media. The existing feedback link is for people who have used an actual room.
