@@ -8,7 +8,7 @@ import {manageDevices,validDevices,bindDevice,deviceAccess} from '../infra/room-
 import {tokenHash} from '../infra/room-invitations.mjs';
 
 Object.assign(globalThis,{indexedDB,IDBKeyRange});
-const contents=['device-pairing','persistent-page-entry','room-copy'].map(file=>"export * from './src/"+file+"';").join('\n');
+const contents=['device-pairing','persistent-page-entry','room-copy','keeper-connection'].map(file=>"export * from './src/"+file+"';").join('\n');
 const built=await build({stdin:{contents,resolveDir:process.cwd()},bundle:true,platform:'node',format:'esm',write:false});
 const app=await import('data:text/javascript;base64,'+Buffer.from(built.outputFiles[0].contents).toString('base64'));
 const origin='https://www.sameend.com';
@@ -103,8 +103,11 @@ test('partial, malformed or paused receipts cannot show Ready',()=>{
  assert.equal(app.completeCopy(undefined),false);
  assert.equal(app.completeCopy({...good,saved:1}),false);
  assert.equal(app.completeCopy({...good,paused:true}),false);
- assert.equal(app.copyStatus({...good,paused:true}),'Sharing paused');
- assert.equal(app.copyStatus({...good,saved:0,total:0}),'Ready · No posts yet');
+ assert.equal(app.copyStatus(good),'Online · 2 saved');
+ assert.equal(app.copyStatus(good,true),'Ready · 2 saved');
+ assert.equal(app.copyStatus({...good,saved:1},true),'Saving 1 of 2');
+ assert.equal(app.copyStatus({...good,paused:true},true),'Sharing paused');
+ assert.equal(app.copyStatus({...good,saved:0,total:0}),'Online · No posts yet');
 });
 
 test('paired grants are bounded, hashed, first-use only, and never accepted with a malformed session',()=>{
@@ -124,4 +127,71 @@ test('paired grants are bounded, hashed, first-use only, and never accepted with
  assert.equal(validDevices([...room.devices,room.devices[0]]),false);
  assert.equal(validDevices([{...room.devices[0],token:secret()}]),false);
  assert.equal(validDevices([{...room.devices[0],session:null}]),false);
+});
+
+function monitor(){
+ let at=1000,next=0,visitors=['guest'],sends=0;
+ const socket={send:frame=>{assert.deepEqual(JSON.parse(frame),{type:'ping'});sends++;}};
+ const closed=[],sent=[];
+ const c=app.keeperConnection({now:()=>at,nonce:()=>String(++next),silent:s=>closed.push(s),
+   visitors:()=>visitors,send:(...args)=>{sent.push(args);return true;}});
+ return {socket,closed,sent,c,advance:ms=>at+=ms,guests:v=>visitors=v,count:()=>sends};
+}
+
+test('liveness is bound to one open membership and expires across sleep or a clock reversal',()=>{
+ const {socket,c,closed,advance,count}=monitor();
+ assert.equal(c.online(socket),false);
+ assert.equal(c.pong(socket),false);
+ c.tick(socket);c.tick(socket);assert.equal(count(),1);
+ assert.equal(c.pong({...socket}),false);
+ assert.equal(c.pong(socket),true);
+ assert.equal(c.online(socket),true);
+ advance(150000);assert.equal(c.online(socket),false);
+ assert.equal(c.pong(socket),false);
+ c.tick(socket);assert.equal(count(),2);
+ advance(6001);assert.equal(c.pong(socket),false);c.tick(socket);
+ assert.deepEqual(closed,[socket]);
+ const next={...socket};c.tick(next);assert.equal(c.pong(socket),false);
+ assert.equal(c.pong(next),true);
+ advance(-5000);assert.equal(c.online(next),false);
+ c.tick(undefined);assert.equal(c.pong(next),false);
+ assert.equal(count(),3);
+});
+
+test('missing answers, send faults and cancellation fail closed',()=>{
+ const {socket,c,closed,advance,count}=monitor();
+ c.tick(socket);c.pong(socket);
+ for(let i=0;i<12;i++){advance(1000);c.tick(socket);}
+ assert.equal(count(),2);
+ advance(6000);assert.equal(c.online(socket),false);c.tick(socket);
+ assert.deepEqual(closed,[socket]);
+ const fault={send:()=>{throw Error('gone');}};
+ c.tick(fault);assert.deepEqual(closed,[socket,fault]);
+ c.tick(socket);c.reset();advance(7000);c.tick(undefined);
+ assert.equal(c.pong(socket),false);assert.equal(closed.length,2);
+});
+
+test('only a live visitor echo for the same page, nonce and session counts',()=>{
+ const {socket,c,advance,sent,guests}=monitor();
+ const check=()=>c.visitor(socket,'page');
+ assert.equal(check(),false);assert.equal(sent.length,0);
+ c.tick(socket);c.pong(socket);guests([]);
+ assert.equal(check(),false);assert.equal(sent.length,0);
+ guests(['guest']);assert.equal(check(),false);assert.equal(check(),false);assert.equal(sent.length,1);
+ for(const bad of [['other','page','1'],['guest','older','1'],['guest','page','2']])
+  assert.equal(c.reply(socket,...bad),false);
+ assert.equal(c.reply(socket,...sent[0]),true);
+ assert.equal(c.reply(socket,...sent[0]),false);
+ assert.equal(check(),true);
+ advance(4001);c.tick(socket);assert.equal(check(),true);
+ advance(4001);c.tick(socket);assert.equal(check(),false);
+ assert.equal(c.reply(socket,...sent[1]),false);
+ assert.equal(c.reply(socket,...sent.at(-1)),true);
+ assert.equal(c.visitor(socket,'new'),false);
+ assert.equal(c.reply(socket,...sent.at(-1)),true);
+ c.forget('guest');assert.equal(c.visitor(socket,'new'),false);
+ c.reset();c.tick(socket);c.pong(socket);
+ assert.equal(c.reply(socket,...sent.at(-1)),false);
+ check();assert.equal(c.reply(socket,...sent.at(-1)),true);
+ guests([]);assert.equal(check(),false);
 });

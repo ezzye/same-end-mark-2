@@ -2,6 +2,8 @@
 
 18 December 2026. See the [short user guide](../edge-room-keeping.md) and [verification plan and results](../verification/room-devices-20261218.md).
 
+**19 December update.** [ADR-154](154-keeper-recovery.md) replaces the status wording and receipt lifetime below. Use **Online** for the owner’s copy check. **Ready** now needs a live visitor.
+
 ## The problem
 
 A saved page can outlast a browser connection. The list of posts is signed, the owner key lives in one local profile and the actual files live on participating devices. A link can be valid and still have nobody to answer it. The old separate keeper setup asked a first-time host to understand that distinction before trying it.

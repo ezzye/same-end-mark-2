@@ -92,7 +92,9 @@ export async function runKeeper({root,signal,base=site,readLink=prompt,log=conso
    const status=await chip.evaluate(el=>{
     if(el.hidden)return 'Room closed or pairing ended.';
     if(el.dataset.state==='ready')return 'Ready. Keep this computer awake and connected.';
+    if(el.dataset.state==='online')return 'Online. Waiting for visitors.';
     const words=el.textContent;
+    if(words.includes('Checking connection'))return 'Checking connection…';
     if(words.includes('Offline'))return 'Offline. Waiting for a connection.';
     if(words.includes('Sharing paused'))return 'Sharing paused.';
     if(words.includes('Check saved files'))return 'Could not verify stored files.';

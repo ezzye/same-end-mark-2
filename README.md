@@ -42,7 +42,7 @@ Same End is in alpha and is for adults aged 18 and over. Tell me what you’re w
 
 1. Choose **Keep room** by the room name. Switch on **Keep on this device** to save a copy and get a **Resume** button on Home.
 2. To close the host browser, choose **Pair another device**. Scan with your other device or open the one-use pairing link there. Press **Keep on this device**.
-3. Wait for **Ready** and the right saved count beside the new device. Leave its tab open, awake and online. Visitors with their own room links can now read the posts and play saved videos while the host is away.
+3. Wait for **Online** and the right saved count beside the new device. Leave that device awake with its tab open. Close the host browser, open a fresh visitor link in another profile and try a video. **Ready** on the keeper means a visitor has just confirmed the current page over a working peer connection. [How we check this](docs/verification/keeper-recovery-20261219.md).
 
 Keep your original browser profile to manage the room. You can **Remove** a device at any time. Pairing keeps your listing choice unchanged. [How it works, including running on the same computer without a visible window](docs/edge-room-keeping.md).
 

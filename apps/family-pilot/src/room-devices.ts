@@ -6,9 +6,12 @@ import {shortPageLink} from './public-room-link';
 import {deviceName,pairingKey,parsePairing,pairingUrl,type DeviceKey,type PairLink} from './device-pairing';
 import {pairedDevices,type DeviceRequest} from './paired-devices';
 import {completeCopy,copyStatus,type RoomCopy} from './room-copy';
+import {keeperConnection} from './keeper-connection';
 
 type Options={
- request:DeviceRequest;title:()=>string;allow:()=>boolean;permitted:()=>boolean;connected:()=>boolean;
+ request:DeviceRequest;title:()=>string;allow:()=>boolean;permitted:()=>boolean;
+ socket:()=>WebSocket|undefined;silent:(socket:WebSocket)=>void;
+ visitors:()=>string[];probe:(peer:string,head:string,id:string)=>boolean;receipt:(copy:RoomCopy)=>void;
  wakeFailed:()=>boolean;peer:(id:string)=>boolean;measure:()=>Promise<RoomCopy|undefined>|undefined;changed:()=>Promise<void>|undefined;
  run:(work:()=>Promise<void>)=>void;join:(href:string,device?:DeviceKey)=>Promise<void>;owner:(roomId:string)=>Promise<unknown>;
  leave:()=>Promise<void>;notice:(words:string)=>void;
@@ -31,7 +34,9 @@ export function mountRoomDevices(o:Options){
  const hint=find('keep-hint'),awakeIssue=find('keep-awake-issue');
  const roomChanges=(()=>{try{return new BroadcastChannel('same-end.kept-changes/1');}catch{return undefined;}})();
  const changed=()=>roomChanges?.postMessage('refresh');
- const host=pairedDevices({request:o.request,peer:o.peer,connected:o.connected,warning:text=>{warning.textContent=text;}});
+ const connection=keeperConnection({visitors:o.visitors,send:o.probe,silent:o.silent});
+ const connected=()=>connection.online(o.socket());
+ const host=pairedDevices({request:o.request,peer:o.peer,connected,warning:text=>{warning.textContent=text;}});
  let active:PageConnection|null=null,pair:PairLink|undefined,homeVersion=0,timer:ReturnType<typeof setTimeout>|undefined;
  let revision=0,busy=false,lastCheck=0,last:RoomCopy|undefined,checking=false,problemAt=0,lastName='';
  const name=()=>o.title().trim().slice(0,80)||'Room';
@@ -47,10 +52,14 @@ export function mountRoomDevices(o:Options){
   if(!p){if(panel.open)panel.close();return;}
   start.setAttribute('aria-checked',String(!!p.keeping));start.disabled=busy;
   awakeRow.hidden=!p.keeping||find('stay-awake-row').hidden;awake.checked=stay.checked;
-  const words=!p.keeping?'':!o.connected()?'Offline':!p.privateKey&&!o.permitted()?'Sharing paused':
-   problemAt?'Check saved files':!last||Date.now()-lastCheck>=30000?'Checking copy':copyStatus(last);
+  const expired=Date.now()<lastCheck||Date.now()-lastCheck>=20_000;
+  const paused=!p.privateKey&&!o.permitted();
+  const verified=p.keeping&&!paused&&!problemAt&&!expired&&last?.total&&completeCopy(last);
+  const visitor=connection.visitor(o.socket(),verified?last?.head:undefined);
+  const words=!p.keeping?'':!o.socket()?'Offline':!connected()?'Checking connection':paused?'Sharing paused':
+   problemAt?'Check saved files':!last||expired?'Checking copy':copyStatus(last,visitor);
   const full=(p.deviceId?deviceName(p.deviceId)+' · ':'')+words;
-  const state=!p.keeping?'off':words.startsWith('Ready')?'ready':'waiting';
+  const state=!p.keeping?'off':words.startsWith('Ready')?'ready':words.startsWith('Online')?'online':'waiting';
   status.dataset.state=chip.dataset.state=state;
   const advice=p.keeping&&!keeperShell()?'Keep this tab open and awake.':'';
   if(hint.textContent!==advice)hint.textContent=advice;
@@ -61,19 +70,29 @@ export function mountRoomDevices(o:Options){
   if(chip.textContent!==caption)chip.textContent=caption;
  }
  const view=()=>panel.open||host.opening();
+ let wasOnline=false,suspended=false;
+ function invalidate(){
+  revision++;last=undefined;lastCheck=0;wasOnline=false;
+  connection.clearVisitor();host.interrupted();
+ }
  function tick(){
   clearTimeout(timer);
   const page=active;if(!page)return;
   const expanded=view();
   const wanted=!!page.keeping||expanded&&!!page.hostToken;
+  connection.tick(wanted&&!suspended?o.socket():undefined);
+  const online=connected();
+  if(!online&&wasOnline)invalidate();
+  wasOnline=online;
   const gap=expanded&&!!page.hostToken||!completeCopy(last)?1100:8500;
-  if(wanted&&!checking&&Date.now()-lastCheck>=gap){
+  if(wanted&&online&&!checking&&(Date.now()<lastCheck||Date.now()-lastCheck>=gap)){
    const version=revision;checking=true;
    void (async()=>{
     try{
-     const copy=o.connected()?await o.measure():undefined;
-     if(active!==page||version!==revision)return;
+     const copy=await o.measure();
+     if(active!==page||version!==revision||!connected())return;
      problemAt=0;last=copy;
+     if(copy&&page.deviceId&&page.keeping)o.receipt(copy);
     }catch{if(active===page&&version===revision){problemAt=Date.now();last=undefined;}}
     finally{
      if(active===page){
@@ -89,7 +108,7 @@ export function mountRoomDevices(o:Options){
    void updateKeptTitle(page,lastName).catch(()=>{});
   }
   host.tick(last,expanded);redraw();
-  if(wanted||expanded)timer=setTimeout(tick,gap===1100?1200:9000);
+  if(wanted||expanded)timer=setTimeout(tick,1000);
  }
  function checkNow(){lastCheck=0;tick();}
  function showPanel(){
@@ -113,14 +132,22 @@ export function mountRoomDevices(o:Options){
  }
  const refresh=()=>{void refreshPin().catch(()=>{});};
  roomChanges?.addEventListener('message',refresh);
+ function interrupt(){
+  connection.reset();invalidate();checkNow();
+ }
+ function wake(){suspended=false;interrupt();refresh();}
+ document.addEventListener('freeze',()=>{suspended=true;interrupt();});
+ document.addEventListener('resume',wake);
  document.addEventListener('visibilitychange',()=>{checkNow();if(!document.hidden)refresh();});
- globalThis.addEventListener('online',checkNow);
- globalThis.addEventListener('offline',checkNow);
+ globalThis.addEventListener('pageshow',wake);
+ globalThis.addEventListener('online',interrupt);
+ globalThis.addEventListener('offline',interrupt);
  chip.onclick=more.onclick=showPanel;
  awake.onchange=()=>{stay.checked=awake.checked;stay.dispatchEvent(new Event('change'));};
  stay.addEventListener('change',redraw);
  onPageConnection(page=>{
   if(active?.deviceId&&!page)unmark();
+  connection.reset();wasOnline=false;revision++;
   active=page;last=undefined;lastName='';lastCheck=problemAt=0;checking=busy=false;warning.textContent='';
   if(page?.deviceId)markTab(page.roomId);
   host.change(page);redraw();tick();
@@ -236,10 +263,15 @@ export function mountRoomDevices(o:Options){
    }finally{confirmKeep.disabled=cancel.disabled=false;}
   });
  };
- return {refreshHome,open,receipt:host.receipt,checkNow,
+ return {refreshHome,open,receipt:host.receipt,checkNow,interrupt,
+  pong(socket:WebSocket){if(o.socket()===socket&&connection.pong(socket))tick();},
+  visitorReply(peer:string,head:string,id:string){
+   if(connection.reply(o.socket(),peer,head,id))redraw();
+  },
+  forget(peer:string){connection.forget(peer);host.forget(peer);if(active?.keeping)redraw();},
   invalidate(){
    if(!active||!last&&!checking)return;
-   revision++;last=undefined;checkNow();
+   revision++;last=undefined;connection.clearVisitor();checkNow();
   },
   restore(){
    if(location.hash!=='#keeping'||location.search||location.pathname!=='/')return false;

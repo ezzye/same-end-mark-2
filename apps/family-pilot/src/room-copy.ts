@@ -10,8 +10,8 @@ export function readReceipt(m:RoomCopy):RoomCopy|undefined{
 }
 export const completeCopy=(copy:RoomCopy|undefined)=>!!copy&&!copy.paused&&copy.saved===copy.total;
 
-export const copyStatus=(copy:RoomCopy)=>copy.paused?'Sharing paused':completeCopy(copy)?
- (copy.total?'Ready · '+copy.total+' saved':'Ready · No posts yet'):'Saving '+copy.saved+' of '+copy.total;
+export const copyStatus=(copy:RoomCopy,visitor=false)=>copy.paused?'Sharing paused':completeCopy(copy)?
+ (copy.total?(visitor?'Ready':'Online')+' · '+copy.total+' saved':'Online · No posts yet'):'Saving '+copy.saved+' of '+copy.total;
 
 // A signed list alone is not a complete copy. Check each post and all of its
 // files against the stored hashes. Reuse checks only for immutable content

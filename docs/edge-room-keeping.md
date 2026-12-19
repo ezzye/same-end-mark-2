@@ -3,7 +3,7 @@
 ## Keep the room here
 
 1. Start a normal room in [Same End](https://www.sameend.com/). Select **Keep room** next to the room name or in **Room settings**.
-2. Switch on **Keep on this device**. Watch the number saved. **Ready** means this device has checked the current posts and files and is connected. An empty room says **No posts yet**.
+2. Switch on **Keep on this device**. Watch the number saved. **Online** means the device has checked its copy and heard back from the room service. An empty room says **No posts yet**.
 3. If you leave, open **Resume** on Home in the same browser profile. To remove that shortcut and stop keeping the whole room, switch it off. Room management and deletion are under **Manage your rooms** while a room you own is pinned. After you stop keeping it, the original stays in **Your rooms**. Previously saved files can remain.
 
 A normal room already belongs to the browser profile that created it. Keep that profile and its site data. Losing it can mean losing your ability to edit or delete the room. You never need to create a second room.
@@ -13,7 +13,7 @@ A normal room already belongs to the browser profile that created it. Keep that 
 1. Start on the original device. Choose **Keep room → Pair another device**.
 2. Scan the QR code with a device you control, or choose **Copy pairing link** and open that link privately on the other device. The code is for one browser and expires after ten minutes. A new code replaces an unused one.
 3. On the second device press **Keep on this device**. Leave its tab open, visible and connected. If available, **Keep screen on** helps while the page is visible. Check power settings and plug in the device.
-4. Wait for **Ready** and the saved count **beside the paired device on the owner’s screen**. If you add something, wait for the new count. Try a separate guest link in a fresh browser before you rely on it.
+4. Wait for **Online** and the saved count **beside the paired device on the owner’s screen**. If you add something, wait for the new count. To test the handover, create a fresh visitor link, close the host browser and open the link in a separate browser profile. Read a post and play a video.
 5. Send a fresh **Share room** link privately to each visitor. The owner can now close their browser. Granting a new follow request still needs an owner. Live capture stops with its source.
 
 A QR or pairing link gives its first recipient ongoing access to the room's saved content. Use the device code on both screens to check you paired the right one. Use **Remove** on the owner’s device, or **Unpair** on the paired device's Home page, to end that access. Saved files can remain. Turning off **Keep on this device** on a paired browser also offers to unpair it. If a device cannot reach Same End and you forget it locally, remove it on the owner’s screen too.
@@ -21,10 +21,13 @@ A QR or pairing link gives its first recipient ongoing access to the room's save
 | If you see | What to check |
 | --- | --- |
 | Saving | Leave the source connected while posts and all their files copy. Check **Storage on this device** and allow space. A post previously removed here stays excluded. |
+| Checking connection | The device is checking in, often after sleep. Leave it awake while it reconnects. |
+| Online | The copy and room connection have checked out. You can try a fresh visitor link. |
+| Ready | A visitor recently answered on the same page over an open peer connection. When the last visitor leaves, the keeper goes back to Online. |
 | Offline | Reconnect to the internet. A sleeping browser cannot answer a visitor. |
 | Sharing paused | Check sharing and storage choices before you resume. |
 | Check saved files | Reconnect the original device and check storage. A damaged or incomplete copy cannot count as Ready. |
-| Ready but another person cannot join | Check the visitor's own invitation, available places and network connection. Each connected device takes a place. |
+| Another person cannot join | Check the visitor's own invitation, available places and network connection. Each connected device takes a place. |
 
 A listing or saved link can still point at an empty room when all devices are offline. Keep at least one authorised device with the files awake and connected. The owner’s storage limit, per-post Keep and Remove controls, and individual privacy choices still apply. A room-level copy follows the current signed page. It cannot bring a removed post back.
 
@@ -38,7 +41,7 @@ npm ci
 npm run keep:device
 ```
 
-At the hidden prompt, paste a **pairing link** that you just created. Do not put the link in a command, an environment variable, a log or a public document. Read the Ready count on the owner’s device. This runs the live web app in a dedicated headless Chrome profile under `~/.sameend-paired-device`. Keep that private folder on the machine. One room per profile. You can close your everyday browser on the same machine. The computer and this command still need to run.
+At the hidden prompt, paste a **pairing link** that you just created. Do not put the link in a command, an environment variable, a log or a public document. Check for Online and the saved count on the owner’s device. This runs the live web app in a dedicated headless Chrome profile under `~/.sameend-paired-device`. Keep that private folder on the machine. One room per profile. You can close your everyday browser on the same machine. The computer and this command still need to run.
 
 Use **Ctrl+C** to stop serving. From `apps/family-pilot`, run `npm run keep:device` again to resume. Use **Remove** in the owner's room to revoke it. If you already have a compatible Playwright Chromium installed, `npm run keep:device -- --chromium` selects that browser. The release checks use Chrome. There is no auto-start or hosted copy.
 
@@ -76,4 +79,4 @@ After building the family pilot, run `node checks/edge-profile-browser.mjs` in `
 
 This earlier experiment passed locally on 18 December 2026. The test harness reads the file and operates the ordinary UI. It did not test video completeness, overnight uptime, power loss, unrelated networks or a physical phone. The released pairing flow uses the signed reference already exchanged between browsers. It has no arbitrary JSON import.
 
-See [the device design](decisions/152-keeping-and-pairing.md) and [the verification record](verification/room-devices-20261218.md).
+See [the connection checks](decisions/154-keeper-recovery.md), [the device design](decisions/152-keeping-and-pairing.md) and [the verification record](verification/room-devices-20261218.md).

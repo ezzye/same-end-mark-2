@@ -23,6 +23,8 @@ assert(Number.isFinite(outage)&&outage>=0&&outage<=180&&(!outage||!release));
 const epochSeconds=Number(process.env.PILOT_KEEP_EPOCH??0);
 assert(!epochSeconds||!release&&!outage&&!minutes&&Number.isSafeInteger(epochSeconds)&&epochSeconds>=65&&epochSeconds<=300);
 const headlessDevice=process.argv.includes('--headless-device');
+const wake=process.argv.includes('--silent-wake');
+assert(!wake||!release&&!headlessDevice&&!minutes&&!outage&&!epochSeconds,'Silent path check requires loopback');
 const profile=await mkdtemp(join(tmpdir(),'same-end-edge-'));
 const sha=bytes=>createHash('sha256').update(bytes).digest('hex');
 const match=await readFile('assets/sample/last-kick-v1.mp4');
@@ -171,14 +173,14 @@ async function pair(){
  await keeper.click('#accept-keep');
  await keeper.waitForSelector('#keep-local[aria-checked=true]');
  }
- await keeper.locator('#device-chip[data-state=ready]').filter({hasText:'2 saved'}).waitFor({timeout:65000});
- await host.locator('#pair-state[data-state=ready]').filter({hasText:'2 saved'}).waitFor({timeout:45000});
+ await keeper.locator('#device-chip[data-state=online]').filter({hasText:'2 saved'}).waitFor({timeout:65000});
+ await host.locator('#pair-state[data-state=online]').filter({hasText:'2 saved'}).waitFor({timeout:45000});
  await host.click('#pair-close');await host.click('#device-close');state.initialCopy=true;
  step('addition after first copy');
  await post(host,clips[1].words,clips[1]);await post(host,later);
- await keeper.locator('#device-chip[data-state=ready]').filter({hasText:'4 saved'}).waitFor({timeout:65000});
+ await keeper.locator('#device-chip[data-state=online]').filter({hasText:'4 saved'}).waitFor({timeout:65000});
  await host.click('#device-chip');
- await host.locator('#devices-list [data-state=ready]').filter({hasText:'4 saved'}).waitFor({timeout:40000});
+ await host.locator('#devices-list [data-state=online]').filter({hasText:'4 saved'}).waitFor({timeout:40000});
  await host.click('#device-close');
  state.updatedCopy=true;
 }
@@ -215,8 +217,9 @@ async function play(page,clip,trial){
   return {hash:await proof,frames:Math.max(shown,frames()),differentFrames:pictures.size,firstFrameMs,
    decodedAudio:audio,seconds:Math.max(seconds,video.currentTime),muted,visible,ended:video.ended,error:video.error?.code};
  });
- const matched=evidence.hash===clip.sha;delete evidence.hash;
+ const matched=evidence.hash?evidence.hash===clip.sha:null;delete evidence.hash;
  trial.plays.push({kind:clip.kind,matched,...evidence,elapsedMs:Date.now()-start});await save();
+ assert.notEqual(matched,null,'Player did not present a verified video blob');
  assert.ok(matched,'Video bytes from peer differ from fixture');
  assert.ok(!evidence.error&&evidence.visible&&evidence.ended&&evidence.frames>=100&&evidence.differentFrames>=20&&
   evidence.seconds>=clip.seconds-.2&&evidence.decodedAudio>0&&!evidence.muted,'Video or sound failed to decode');
@@ -235,6 +238,19 @@ async function visit(link,i,phase='scheduled'){
   await reader.waitForFunction(()=>document.querySelector('#chat-status')?.textContent.includes('1 chat connection ready'),null,{timeout:50000});
   for(const words of [note,later])await reader.locator('#room-timeline').getByText(words,{exact:true}).first().waitFor({timeout:60000});
   trial.bothPosts=true;
+  await keeper.locator('#device-chip[data-state=ready]').filter({hasText:'4 saved'}).waitFor({timeout:20000});
+  trial.readyWithVisitor=true;
+  if(wake&&i===0){
+   step('pause the reader with peer channels still open');
+   const debuggerSession=await pausePage(reader);
+   try{
+    await keeper.locator('#device-chip[data-state=online]').filter({hasText:'4 saved'}).waitFor({timeout:11500});
+    assert.equal(control.rooms.get(roomId).members.size,2);
+    assert.ok((await keeper.textContent('#chat-status')).includes('1 chat connection ready'));
+    state.withdrewReady=true;
+   }finally{await debuggerSession.send('Debugger.resume');await debuggerSession.detach();}
+   await keeper.locator('#device-chip[data-state=ready]').waitFor({timeout:15000});
+  }
   for(const [index,clip] of clips.entries()){step('reader '+i+' play '+(index+1));await play(reader,clip,trial);}
   trial.peer=await reader.evaluate(()=>window.receivedData());
   assert.ok(trial.peer.received>=clips.reduce((n,clip)=>n+clip.buffer.length,0),'Missing peer delivery evidence');
@@ -245,6 +261,10 @@ async function visit(link,i,phase='scheduled'){
  }finally{
   await save();
   if(reader&&!reader.isClosed())await reader.context().close();
+ }
+ if(trial.passed){
+  await keeper.locator('#device-chip[data-state=online]').waitFor({timeout:30000});
+  trial.idleAfterDeparture=true;await save();
  }
  return trial.passed;
 }
@@ -260,11 +280,56 @@ async function disconnectKeeper(){
  state.offlineMs=Date.now()-start;assert.ok(state.offlineMs>=outage*1000-10);await save();
  step('restore the network without a click or host');
  await keeper.context().setOffline(false);
- await keeper.locator('#device-chip[data-state=ready]').filter({hasText:'4 saved'}).waitFor({timeout:100000});
+ await keeper.locator('#device-chip[data-state=online]').filter({hasText:'4 saved'}).waitFor({timeout:100000});
  const after=[...control.rooms.get(roomId).members.values()];
  assert.equal(after.length,1);assert.equal(after[0].role,'viewer');
  assert.notEqual(after[0].id,before[0].id);
  state.recoveredMs=Date.now()-start-state.offlineMs;
+}
+// Chrome can exempt a tab with live RTC from a lifecycle freeze.
+async function pausePage(page){
+ const cdp=await page.context().newCDPSession(page);
+ await cdp.send('Debugger.enable');
+ const paused=new Promise(resolve=>cdp.once('Debugger.paused',()=>resolve()));
+ await cdp.send('Debugger.pause');await paused;
+ return cdp;
+}
+// Keep one socket nominally open but silently lose its inbound traffic.
+// Only the disposable loopback server is modified. The new socket is normal.
+async function silentWake(){
+ assert(control&&!release);
+ const members=[...control.rooms.get(roomId).members.values()];
+ assert.equal(members.length,1);
+ const ws=members[0].ws,send=ws.send.bind(ws);
+ let drops=0;
+ await keeper.evaluate(()=>{
+   window.observed=[];
+   const chip=document.querySelector('#device-chip');
+   const sample=()=>window.observed.push([Date.now(),chip.dataset.state]);
+   new MutationObserver(sample).observe(chip,{attributes:true,attributeFilter:['data-state']});
+   sample();
+ });
+ ws.send=(raw,...args)=>{
+  const m=JSON.parse(raw);
+  if(!['pong','membership-refresh','peer-joined','signal','peer-left'].includes(m.type))return send(raw,...args);
+  drops++;
+ };
+ step('suspend with a silently broken connection');
+ const cdp=await pausePage(keeper);
+ await wait(18200);
+ const begin=Date.now();
+ await cdp.send('Debugger.resume');await cdp.detach();
+ await keeper.waitForFunction(()=>window.observed.some(e=>e[1]==='waiting')&&document.querySelector('#device-chip')?.dataset.state==='online',null,{timeout:35000,polling:250});
+ const samples=await keeper.evaluate(()=>window.observed);
+ state.tickGapMs=Math.max(...samples.slice(1).map(([at],i)=>at-samples[i][0]));
+ state.checkingAfterWake=samples.find(([at])=>at>=begin)?.[1]==='waiting';
+ state.drops=drops;await save();
+ assert(state.tickGapMs>=18000&&state.checkingAfterWake&&drops);
+ const after=[...control.rooms.get(roomId).members.values()];
+ assert.equal(after.length,1);assert.equal(after[0].role,'viewer');
+ assert.notEqual(after[0].id,members[0].id);
+ state.recoveryAfterWakeMs=Date.now()-begin;
+ await save();
 }
 async function diagnostics(){
  for(const p of pages){
@@ -316,6 +381,7 @@ try{
  step('close host browser');await host.context().close();assert.equal(host.isClosed(),true);
  closedAt=Date.now();state.hostClosed=new Date(closedAt).toISOString();await save();
  await keeper.waitForFunction(()=>!document.querySelector('#chat-status')?.textContent.includes('1 chat connection ready'));
+ if(wake)await silentWake();
  if(outage)await disconnectKeeper();
  if(epochSeconds){
   step('let the room connection expire with the host gone');
@@ -326,9 +392,11 @@ try{
   assert.ok(ready(),'Kept device did not renew its room connection');
   assert.equal([...control.rooms.get(roomId).members.values()][0].role,'viewer');
   state.renewalMs=Date.now()-first.expiresAtMs;
-  await keeper.locator('#device-chip[data-state=ready]').filter({hasText:'4 saved'}).waitFor({timeout:12000});
+  await keeper.locator('#device-chip[data-state=online]').filter({hasText:'4 saved'}).waitFor({timeout:12000});
   await save();
  }
+ await keeper.locator('#device-chip[data-state=online]').filter({hasText:'4 saved'}).waitFor({timeout:35000});
+ state.onlineWithNoVisitor=true;
  for(const [i,m] of times.entries()){
   const due=closedAt+m*60000;
   if(Date.now()<due)await wait(due-Date.now());
@@ -340,7 +408,7 @@ try{
  step('reload the paired tab without its original link');
  assert.equal(new URL(keeper.url()).hash,'#keeping');
  await keeper.reload();
- await keeper.locator('#device-chip[data-state=ready]').filter({hasText:'4 saved'}).waitFor({timeout:45000});
+ await keeper.locator('#device-chip[data-state=online]').filter({hasText:'4 saved'}).waitFor({timeout:45000});
  state.reload=true;
  }
  step('restart keeper while host stays closed');
@@ -349,12 +417,12 @@ try{
   await keeper.context().close();keeper=await open('keeper',true);await nav(keeper,base);
   await keeper.locator('#kept-home .kept-resume').click();
  }
- await keeper.locator('#device-chip[data-state=ready]').filter({hasText:'4 saved'}).waitFor({timeout:45000});
+ await keeper.locator('#device-chip[data-state=online]').filter({hasText:'4 saved'}).waitFor({timeout:45000});
  state.restart=true;
  await visit(restartInvitation,times.length,'after restart');
  step('owner resumes and revokes one device');
  await resumeOwner();
- await host.locator('#devices-list [data-state=ready]').filter({hasText:'4 saved'}).waitFor({timeout:45000});
+ await host.locator('#devices-list [data-state=online]').filter({hasText:'4 saved'}).waitFor({timeout:45000});
  host.once('dialog',d=>d.accept());
  await host.locator('#devices-list button').click();
  if(headlessDevice){

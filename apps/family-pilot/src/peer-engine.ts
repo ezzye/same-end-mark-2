@@ -33,6 +33,7 @@ export type WireDescriptor<T extends ObjectTrack> = Omit<ObjectDescriptor, 'trac
 export interface ObjectPeerEngine<T extends ObjectTrack> {
  connect(peerId: string, initiator: boolean): Promise<void>;
  sendChat(peerId:string,raw:string,current?:()=>boolean): boolean;
+ pageChannelOpen?(peerId:string):boolean;
  announceLiveHave(peerId:string,descriptor:WireDescriptor<T>):boolean;
  sendLiveDropped(peerId:string,below:number):boolean;
  sendLiveHead(peerId:string,head:unknown):boolean;
@@ -986,6 +987,10 @@ export function createObjectPeerEngine<T extends ObjectTrack>(options: ObjectPee
     }
    }
    throw fatalFetchError ?? last;}catch(error){if(isEngineAbort(error)&&signal?.aborted&&!independentFailure&&!fatalFetchError&&!digestTasks.size)markCleanPeerFetchAbort(error as object);if(isEngineAbort(error)&&signal?.aborted&&!independentFailure&&!fatalFetchError&&(isAudioSafetyHold(signal)||isClipReconnect(signal)||isAutomaticClipTimeout(signal)||isManualClipStall(signal)))markClipResumableError(error as object);if(isEngineAbort(error)&&signal?.aborted&&isAudioSafetyHold(signal)&&!independentFailure&&!fatalFetchError){if(digestTasks.size)void drainDigests().then(()=>{if(independentFailure||fatalFetchError)observation.fail();else observation.cancel()});else observation.cancel()}else observation.fail();throw error;}finally{releaseLive?.();checkpoint?.release();}},
+  pageChannelOpen(id){
+   const link=links.get(id);
+   return !!link&&!closed&&!link.closed&&link.pc.connectionState==='connected'&&repairReady(link);
+  },
   sendChat(id,raw,current){
    const l=links.get(id),ch=l?.chat;
    if(!l||!ch||typeof raw!=='string'||raw.length>4096)return false;
