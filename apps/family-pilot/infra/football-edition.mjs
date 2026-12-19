@@ -18,8 +18,19 @@ const premierSports = {GB:['Premier Sports 1', 'Premier Sports Player', 'LaLigaT
 const scotland = {GB:['SPFL Player'], IE:['SPFL Player']};
 const eflSources = ['EFL', 'FotMob'];
 const spflSources = ['SPFL', 'FotMob'];
+// Spain's match-specific assignments for round 17. LaLiga also lists all 380 games on ESPN+ in the US.
+const spanishTv = {
+  Sevilla:['DAZN', 'DAZN en abierto'], Valencia:['Movistar LaLiga'], Osasuna:['Movistar LaLiga'],
+  Barcelona:['Movistar LaLiga'], 'Rayo Vallecano':['DAZN'],
+  'Celta Vigo':['Movistar LaLiga', 'Movistar Plus+', 'Orange Fútbol 1'],
+  'Alavés':['Movistar LaLiga'], Deportivo:['DAZN'], 'Athletic Club':['DAZN'],
+};
 
 function game(id, kickoff, home, away, league, tv, sources) {
+  if (league === 'La Liga' && Object.hasOwn(spanishTv,home)) {
+    tv = {...tv, ES:spanishTv[home], US:['ESPN+']};
+    sources = [...sources, 'LaLiga'];
+  }
   return {
     id:typeof id === 'number' ? 'espn-' + id : id,
     at:Date.parse('2026-12-' + kickoff.replace(' ', 'T') + ':00Z'),
@@ -54,14 +65,19 @@ const edition = [
     {GB:skyPremier, IE:skyPremier}, ['Aston Villa', 'FotMob']),
   game(401902844, '19 12:45', 'Brighton & Hove Albion', 'Chelsea', wsl, {GB:['Sky Sports']}, ['Chelsea']),
   game(401882758, '19 13:00', 'Sevilla', 'Racing Santander', 'La Liga',
-    {GB:['LaLigaTV', 'Premier Sports Player']}, guide),
-  game(401878740, '19 15:00', 'Bournemouth', 'Coventry City', premier, {US:['Peacock']}, leagueSources),
-  game(401879201, '19 15:00', 'Leeds United', 'Fulham', premier, {US:usa}, leagueSources),
+    {GB:['LaLigaTV', 'Premier Sports Player'], ZA:['SuperSport LaLiga']}, [...guide,'SuperSport']),
+  game(401878740, '19 15:00', 'Bournemouth', 'Coventry City', premier,
+    {US:['Peacock'], ZA:['Maximo 1']}, [...leagueSources,'SuperSport']),
+  game(401879201, '19 15:00', 'Leeds United', 'Fulham', premier,
+    {US:usa, ZA:['SuperSport Football']}, [...leagueSources,'SuperSport']),
   game(401879199, '19 15:00', 'Manchester City', 'Hull City', premier,
-    {IE:['Premier Sports 1', 'NOW'], US:['Peacock', 'NBCSN'], ES:['DAZN'], DE:['Sky Go'], CA:['DAZN', 'Fubo']},
-    ['Manchester City', 'NBC Sports', 'FotMob']),
+    {IE:['Premier Sports 1', 'NOW'], US:['Peacock', 'NBCSN'], ES:['DAZN'], DE:['Sky Go'], CA:['DAZN', 'Fubo'],
+      BR:['Disney+ Premium'], FR:['Canal+ Foot'], DK:['Viaplay'], IN:['Star Sports Select HD1'],
+      PK:['Star Sports Select HD1'], EG:['beIN Sports HD 1'], CO:['Disney+ Premium Sur'], AU:['Stan Sport'],
+      ZA:['SuperSport Premier League'], NZ:['Sky Sport Premier League'], NG:['SuperSport MaXimo 2']},
+    ['Manchester City', 'NBC Sports', 'FotMob','SuperSport']),
   game(401882757, '19 15:15', 'Valencia', 'Espanyol', 'La Liga',
-    {GB:['LaLigaTV', 'Premier Sports Player']}, guide),
+    {ZA:['SuperSport LaLiga']}, ['SuperSport']),
   game(401879200, '19 17:30', 'Liverpool', 'Tottenham Hotspur', premier,
     {GB:sky, IE:sky, US:nbc}, [...leagueSources, 'FotMob']),
   game(401882760, '19 17:30', 'Osasuna', 'Villarreal', 'La Liga',

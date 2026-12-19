@@ -14,7 +14,8 @@ type Report = {id:string; at:number; kind:string; reason:string; roomId:string; 
   person?:string; name?:string; post?:string; note?:string};
 type Held = {roomId:string; at:number; closed?:boolean; title?:string};
 type Refused = {person:string; at:number; name?:string};
-type State = {reports:Report[]; rooms:Held[]; keys:Refused[]};
+type Tip = {id:string; at:number; kind:'missing'|'channel'|'details'; match:string; date:string; country:string; note:string};
+type State = {reports:Report[]; rooms:Held[]; keys:Refused[]; football?:Tip[]};
 
 export function createOwnerPage(options:{
   dialog:HTMLDialogElement; form:HTMLFormElement; key:HTMLInputElement; status:HTMLElement; body:HTMLElement;
@@ -40,7 +41,7 @@ export function createOwnerPage(options:{
   function draw(state:State) {
     body.hidden = false;
     form.hidden = true;
-    status.textContent = state.reports.length ? '' : ownerCopy.none;
+    status.textContent = state.reports.length || state.football?.length ? '' : ownerCopy.none;
     const held = new Map(state.rooms.map(room => [room.roomId, room])), refused = new Set(state.keys.map(row => row.person));
     reports.replaceChildren(...state.reports.map(report => {
       const card = el('article'), about = el('h4', `${reasonWords.get(report.reason) ?? report.reason}`);
@@ -63,6 +64,18 @@ export function createOwnerPage(options:{
       card.append(about, ...lines, actions);
       return card;
     }));
+    if (state.football?.length) {
+      reports.append(el('h3','Football guide suggestions'));
+      for (const tip of state.football) {
+        const card = el('article');
+        card.className = 'owner-report';
+        const label = {missing:'Missing match',channel:'TV correction',details:'Match correction'}[tip.kind];
+        card.append(el('h4',tip.match), el('p',[label,tip.date,tip.country].filter(Boolean).join(' · ')),
+          el('p',tip.note), el('p','Sent ' + options.when(tip.at)),
+          button('Dismiss suggestion',act({action:'owner-football-dismiss',id:tip.id})));
+        reports.append(card);
+      }
+    }
     rooms.replaceChildren(...state.rooms.map(room => {
       const item = el('li', `${room.title || room.roomId} · ${room.closed ? 'closed' : 'off Home'} since ${options.when(room.at)} `);
       item.append(button('Allow again', act({action:'owner-room', roomId:room.roomId, off:false})));

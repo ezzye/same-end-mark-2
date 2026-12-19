@@ -1402,6 +1402,59 @@ body[data-view="board"] .se-header .se-theme{width:44px;min-height:44px}
 .fg-links{font-size:14px;gap:0 20px;margin:22px 0 0;flex-wrap:wrap}
 .fg-links a{display:inline-flex;align-items:center;min-height:44px}
 #football-guide .fg-note{font-size:13px;color:var(--muted)}
+#football-guide .fg-notice,#football-guide .fg-scope{
+  display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:2px 14px;
+}
+#football-guide .fg-notice{margin:-6px 0 12px;font-size:14px;line-height:1.4;color:var(--soft)}
+#football-guide .fg-scope{padding:8px 0 0;font-size:14px}
+#football-guide :is(.fg-notice,.fg-scope,.fg-facts) button{
+  color:var(--u-accent);font-weight:650;min-height:44px;text-decoration:underline;text-underline-offset:3px;
+}
+#football-guide #fg-range{color:var(--soft);text-decoration:none;display:flex;align-items:center;gap:7px}
+#fg-range::before{
+  content:"";display:inline-block;width:17px;height:17px;border:1.5px solid var(--muted);border-radius:5px;
+}
+#fg-range[aria-pressed=true]::before{content:"✓";text-align:center;line-height:15px;background:var(--chalk);color:var(--chalk-ink);border-color:transparent}
+#football-guide .fg-scope .fg-country-count{font-size:13px;color:var(--muted)}
+#football-guide #fg-options .fg-exact{display:flex;gap:8px;align-items:center;min-height:44px;grid-column:1/-1;cursor:pointer}
+#football-guide .fg-exact input{appearance:auto;width:18px;height:18px;accent-color:var(--u-accent)}
+#football-guide .fg-facts .fg-room{background:var(--chalk);color:var(--chalk-ink);text-decoration:none}
+#football-guide .fg-elsewhere{display:block;min-height:44px;font-size:14px;font-weight:650;color:var(--u-accent);text-decoration:underline;text-underline-offset:3px}
+#football-guide .fg-row .fg-star{color:var(--u-accent);font-weight:700}
+#football-guide .fg-lead{font-size:14px;line-height:1.45;color:var(--soft);padding-top:8px}
+#football-guide .fg-lead a,.fg-note a{color:var(--u-accent);text-underline-offset:3px}
+#football-guide .fg-lead strong{color:var(--floodlight)}
+#football-guide .fg-lead p+p{margin-top:4px}
+#football-guide .fg-lead summary{display:flex;min-height:44px;font:650 14px/1.2 var(--body);color:var(--u-accent);padding:6px 0}
+#football-guide .fg-lead summary::after{display:none}
+#football-guide .fg-picker{margin:8px 0;display:grid;gap:6px;max-width:400px}
+#football-guide .fg-note+.fg-note{margin-top:6px}
+#football-guide #fg-tip-dialog{
+  width:min(456px,94vw);max-height:92vh;max-height:92dvh;overflow:auto;margin:auto;
+  background:var(--paper);color:var(--floodlight);padding:20px;border:1px solid var(--touchline);border-radius:16px;
+}
+#fg-tip-dialog::backdrop{background:rgb(0 0 0 / .58)}
+#football-guide #fg-tip-dialog h3{font:750 29px/1.1 var(--cond)}
+#football-guide #fg-tip-dialog p{color:var(--soft);font-size:14px;margin:9px 0 12px;line-height:1.4}
+#football-guide #fg-tip-dialog form{display:grid;gap:12px}
+#football-guide #fg-tip-dialog label{display:grid;min-width:0;font:650 15px/1.4 var(--body);gap:4px}
+#football-guide #fg-tip-dialog :is(input,select,textarea){
+  appearance:auto;width:100%;min-width:0;min-height:44px;background:var(--pitch);color:var(--floodlight);
+  font:400 16px/1.35 var(--body);padding:9px;border-radius:9px;border:1px solid var(--touchline);
+}
+#football-guide #fg-tip-dialog textarea{min-height:86px;resize:vertical}
+#football-guide #fg-tip-dialog button{padding:10px 14px;font-size:16px;font-weight:650;border-radius:10px;min-height:44px}
+#football-guide #fg-send{color:var(--chalk-ink);background:var(--chalk)}
+#football-guide #fg-close{color:var(--u-accent)}
+#football-guide #fg-tip-actions{display:flex;justify-content:space-between;gap:6px;margin-top:12px}
+#football-guide #fg-tip-status:empty{display:none}
+#football-guide #fg-tip-status{font-weight:650}
+@media(max-width:480px){
+  #football-guide .fg-notice{margin:0 0 8px;font-size:13px}
+  #football-guide .fg-notice button{min-height:44px}
+  #football-guide .fg-scope{gap:0 8px;padding-top:0}
+  #football-guide #fg-tip-dialog{padding:16px}
+}
 @media (max-width:820px){
   body:not(.room-story) header.se-header{gap:7px}
   body[data-view="board"] #find-rooms b{display:none}
@@ -1562,6 +1615,10 @@ body[data-view="board"] .se-header .se-theme{width:44px;min-height:44px}
         <span aria-hidden="true"></span>Show scores
       </label>
     </div>
+    <div class="fg-notice">
+      <p><strong>Our best guess.</strong> Unofficial listings. Check before kick-off.</p>
+      <button type="button" id="fg-missing" hidden>Missing a match?</button>
+    </div>
     <div id="fg-days" role="group" aria-label="Match date"></div>
     <div class="fg-tools">
       <label class="fg-search">
@@ -1586,12 +1643,18 @@ body[data-view="board"] .se-header .se-theme{width:44px;min-height:44px}
       <label>Competition<select id="fg-league" autocomplete="off"></select></label>
       <label>Channel<select id="fg-channel" autocomplete="off"></select></label>
       <label>Kick-off times<select id="fg-zone" autocomplete="off"></select></label>
+      <label class="fg-exact" id="fg-exact-label" hidden><input type="checkbox" id="fg-exact">Match listings only · Hide suggestions</label>
       <button type="button" id="fg-apply"></button>
+    </div>
+    <div class="fg-scope" id="fg-scope" hidden>
+      <button type="button" id="fg-range" aria-pressed="false">Next 6 days</button>
+      <span class="fg-country-count" id="fg-count"></span>
     </div>
     <div class="fg-bar">
       <div id="fg-modes" role="group" aria-label="Which matches to show">
         <button type="button" data-mode="tv" aria-pressed="true">On TV <span></span></button>
         <button type="button" data-mode="live" aria-pressed="false">Live now <span></span></button>
+        <button type="button" data-mode="picks" aria-pressed="false" hidden>Picks <span></span></button>
         <button type="button" data-mode="all" aria-pressed="false">All fixtures <span></span></button>
       </div>
       <div class="fg-update">
@@ -1612,8 +1675,36 @@ body[data-view="board"] .se-header .se-theme{width:44px;min-height:44px}
       <a href="https://www.skysports.com/watch/football-on-sky" target="_blank" rel="noreferrer">Sky Sports (UK)</a>
       <a href="https://play.virginmediatelevision.ie/live/" target="_blank" rel="noreferrer">Virgin Media Play (IE)</a>
       <a href="https://www.peacocktv.com/sports/premier-league" target="_blank" rel="noreferrer">Peacock (US)</a>
+      <a id="fg-data" target="_blank" rel="noreferrer" hidden></a>
     </div>
     <p class="fg-note">Listings vary by country. Local restrictions and subscriptions may apply.</p>
+    <p class="fg-note" id="fg-supply" hidden>DeepSeek helps find listings and picks games for rivalries, big clubs and a mix of leagues. “Try” marks an unconfirmed channel. Times and scores can be delayed.</p>
+    <p class="fg-note" id="fg-attribution" hidden>Fixtures and results from
+      <a href="https://www.openligadb.de/" target="_blank" rel="noreferrer">OpenLigaDB</a>
+      (<a href="https://opendatacommons.org/licenses/odbl/1-0/" target="_blank" rel="noreferrer">ODbL 1.0</a>),
+      <a href="https://openfootball.github.io/" target="_blank" rel="noreferrer">OpenFootball</a> and selected reports.</p>
+    <dialog id="fg-tip-dialog" aria-labelledby="fg-tip-title">
+      <h3 id="fg-tip-title">Help improve the guide</h3>
+      <p id="fg-tip-privacy">Only the site owner sees suggestions, for up to 14 days. Leave out links and personal details.</p>
+      <form id="fg-tip-form" autocomplete="off">
+        <label>What needs changing?
+          <select id="fg-kind">
+            <option value="missing">Missing match</option>
+            <option value="channel">Missing or incorrect channel</option>
+            <option value="details">Kick-off time or match details</option>
+          </select>
+        </label>
+        <label>Teams<input type="text" id="fg-teams" required maxlength="190" placeholder="Home team v away team"></label>
+        <label>Match date<input type="date" id="fg-tip-date" required></label>
+        <label>Broadcast country (optional)<input type="text" id="fg-country" maxlength="64" placeholder="Country or territory"></label>
+        <label>What should we check?<textarea id="fg-note" required minlength="3" maxlength="280" rows="3" placeholder="Include the channel, local time or source name if you know it."></textarea></label>
+      </form>
+      <p id="fg-tip-status" role="status" aria-live="polite"></p>
+      <div id="fg-tip-actions">
+        <button type="button" id="fg-close">Cancel</button>
+        <button id="fg-send" type="submit" form="fg-tip-form">Send suggestion</button>
+      </div>
+    </dialog>
   </section>
   <details id="lasting-pages" class="notice" hidden><summary>Your lasting pages</summary>
 

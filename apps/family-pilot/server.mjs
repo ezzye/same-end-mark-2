@@ -1,4 +1,4 @@
-import {FOOTBALL_PATH} from './football-fixture.mjs';
+import {FOOTBALL_PATH,FOOTBALL_FEEDBACK_PATH} from './football-fixture.mjs';
 import {configuredFootball, footballReply} from './infra/football-guide.mjs';
 import {makePageRequestMutation} from './infra/page-directory-requests.mjs';
 import {pageDirectoryKey,pageFollowersKey,directoryState,restoreDirectory,offlinePage} from './infra/page-directory-state.mjs';
@@ -91,7 +91,6 @@ export function validSignalV2(data){
 }
 
 export function createControlServer(options={}){
- const footballGuide=options.footballGuide ?? configuredFootball(process.env);
  const rooms=new Map();
  const mediaLadder=createMediaLadderService({configuration:options.mediaLadder,getRoom:async id=>rooms.get(id)});
  const expiredRoomLinks=new Map();
@@ -199,6 +198,8 @@ export function createControlServer(options={}){
  const notes={get:async key=>noteRows.get(key)??null,
   put:async(key,data,expected,expiresAtMs)=>{if(noteRows.get(key)?.version!==expected)return false;noteRows.set(key,{version:(expected??0)+1,data:structuredClone(data),expiresAtMs});return true}};
  // Keep a plan and its withdrawal in the same authenticated, expiring store.
+ const footballGuide=options.footballGuide ?? configuredFootball(process.env,Date.now,{
+  store:pageStore,dispatch:options.footballDispatch,hasFeedback:/^[\w-]{43,128}$/.test(options.ownerKey??process.env.SITE_OWNER_KEY??'')});
  const planNotes={get:async key=>pageStore.get('NOTE#'+key),
   transact:ops=>pageStore.transact(ops.map(op=>({...op,key:'NOTE#'+op.key})))};
  // The local server signs notifications with a key made for this run. `pushOrigins` lets a check stand in for a push service.
@@ -315,6 +316,15 @@ export function createControlServer(options={}){
     res.writeHead(result.status,{...security,...result.headers});
     res.end(result.body);
     return;
+   }
+   if(req.url===FOOTBALL_FEEDBACK_PATH&&req.method==='POST'){
+    if(!req.headers.origin)return reply(res,403,{sent:false});
+    if(!safety?.tips)return reply(res,503,{sent:false});
+    let size=0,body;const chunks=[];
+    for await(const chunk of req){size+=chunk.length;if(size>2048)return reply(res,413,{sent:false});chunks.push(chunk)}
+    try{body=JSON.parse(Buffer.concat(chunks).toString('utf8'))}catch{return reply(res,400,{sent:false})}
+    const result=await safety.tips.receive(body,req.socket.remoteAddress,req.headers['content-type']);
+    return reply(res,result.status,result.data);
    }
    const coverRoute=url.pathname===DIRECTORY_COVER_PATH;
    if(coverRoute&&req.method==='GET'){

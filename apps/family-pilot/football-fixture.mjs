@@ -1,6 +1,8 @@
 // The same small, allow-listed representation crosses both guide boundaries.
 // A market is where the channel is listed. It says nothing about the teams or the viewer.
 export const FOOTBALL_PATH = '/api/football-guide';
+export const FOOTBALL_FEEDBACK_PATH = '/api/football-feedback';
+export const FOOTBALL_NOTICE = 'Our best guess. This unofficial guide can miss games and get times or channels wrong.';
 export const GUIDE_LIMIT = 500;
 export const GUIDE_BYTES = 256 * 1024;
 export const LIVE_AGE = 3 * 60_000;
@@ -8,7 +10,8 @@ export const DAY = 86_400_000;
 
 /** @typedef {'scheduled'|'live'|'break'|'finished'|'postponed'|'cancelled'|'delayed'|'unknown'} MatchState */
 /** @typedef {{id:string, at:number, home:string, away:string, league:string, state:MatchState,
- * tv:Record<string,string[]>, sources:string[], score?:[number,number], checked?:number, minute?:string}} Fixture */
+ * tv:Record<string,string[]>, sources:string[], score?:[number,number], checked?:number, minute?:string,
+ * dateOnly?:true, tips?:Record<string,string[]>, pick?:true, researched?:number}} Fixture */
 
 const states = new Set(['scheduled', 'live', 'break', 'finished', 'postponed', 'cancelled', 'delayed', 'unknown']);
 export const utcDay = ms => new Date(ms).toISOString().slice(0, 10);
@@ -52,6 +55,18 @@ export function fixtureRow(input, day, now) {
   const tv = ['cancelled', 'postponed'].includes(state) ? {} : channels(input.tv);
   /** @type {Fixture} */
   const row = {id, at, home, away, league, state, tv, sources};
+  // An untimed calendar entry uses noon UTC solely as a date key. Never present it as a kick-off.
+  if (input.dateOnly === true) {
+    if (at !== Date.parse(day) + DAY / 2 || state !== 'scheduled') return;
+    row.dateOnly = true;
+  }
+  if (input.pick === true && state === 'scheduled') row.pick = true;
+  if (input.tips && !['cancelled', 'postponed', 'delayed'].includes(state)) {
+    const tips = channels(input.tips);
+    if (Object.keys(tips).length) row.tips = tips;
+  }
+  if (Number.isSafeInteger(input.researched) && input.researched > now - 14 * DAY &&
+      input.researched <= now + 60_000) row.researched = input.researched;
   if (inPlay(row)) {
     if (!Number.isSafeInteger(checked) || checked > now + 60_000 || now - checked > LIVE_AGE) {
       row.state = 'unknown';
@@ -81,11 +96,20 @@ export function readGuide(input, day, now) {
   return {
     version:1, date:day, asOf:input.asOf, selection:input.selection === true,
     partial:input.partial === true, fixtures,
+    ...(input.unofficial === true ? {unofficial:true} : {}),
+    ...(input.updating === true ? {updating:true} : {}),
+    ...(input.feedback === true ? {feedback:true} : {}),
+    ...(input.collected > now - 4 * DAY && input.collected <= now + 60_000 &&
+      Number.isSafeInteger(input.collected) ? {collected:input.collected} : {}),
   };
 }
 
 // Enforce the limit on decoded bytes, even when the host compresses the response.
 export async function readGuideJson(response, limit = GUIDE_BYTES) {
+  return JSON.parse(await readGuideText(response, limit));
+}
+
+export async function readGuideText(response, limit = GUIDE_BYTES) {
   if (!response.ok || !response.body || Number(response.headers.get('content-length')) > limit) {
     await response.body?.cancel().catch(() => {});
     throw Error('Guide unavailable');
@@ -101,7 +125,7 @@ export async function readGuideJson(response, limit = GUIDE_BYTES) {
       if (total > limit) throw Error('Guide too large');
       text += decoder.decode(value, {stream:true});
     }
-    return JSON.parse(text + decoder.decode());
+    return text + decoder.decode();
   } finally {
     await reader.cancel().catch(() => {});
   }

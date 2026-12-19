@@ -3,6 +3,8 @@ import {gzipSync} from 'node:zlib';
 import {fixtureRow, GUIDE_BYTES, GUIDE_LIMIT, utcDay, validDay} from '../football-fixture.mjs';
 import {editorialGames} from './football-edition.mjs';
 import {footballSources} from './football-sources.mjs';
+import {datedSelection} from './football-selection.mjs';
+import {dispatchCollection,worldReader} from './football-published.mjs';
 
 function combine(a, b) {
   const result = {...a, tv:{...a.tv}, sources:[...new Set([...a.sources, ...b.sources])]};
@@ -74,7 +76,11 @@ export function makeFootballGuide({
   };
 }
 
-export function configuredFootball(env, now = Date.now) {
+export function configuredFootball(env, now = Date.now, {store,dispatch,hasFeedback} = {}) {
+  if (store && (dispatch || env.PILOT_FOOTBALL_WORKER) && !env.PILOT_FOOTBALL_FEED) {
+    return worldReader({store,now,hasFeedback,dispatch:dispatch ?? dispatchCollection(env.PILOT_FOOTBALL_WORKER),
+      fallback:makeFootballGuide({now,edition:datedSelection})});
+  }
   return makeFootballGuide({now, worldKey:env.PILOT_FOOTBALL_WORLD_KEY,
     scoreboard:env.PILOT_FOOTBALL_ESPN === '1', feed:env.PILOT_FOOTBALL_FEED});
 }

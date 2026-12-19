@@ -18,7 +18,7 @@ To share the challenge publicly, post [sameend.com](https://www.sameend.com/). [
 
 Use the magnifying glass to [search listed rooms](https://www.sameend.com/rooms/) by name, host or topic. Click the title for a public link or **Open room** to see your entry options. A public listing can appear in web search. Posts and private invitations stay out of the search page.
 
-In the [local football preview](apps/family-pilot/docs/football-guide.md), choose **TV guide** on Home to find a match. Pick a broadcast country and use **Filters** to set the kick-off time zone separately. Expand a match to compare channels. Scores start hidden.
+Open the [football TV guide](https://www.sameend.com/?guide=football) on Home. Choose a TV country and search for a club or channel across the next six days. Set the clock separately in **Filters**. Expand a match to compare countries or suggest a correction. Scores start hidden. This is [our unofficial guide](apps/family-pilot/docs/football-guide.md). A channel marked **Try** is a suggestion to check.
 
 ## Try it with a friend
 

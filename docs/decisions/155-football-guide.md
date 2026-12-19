@@ -2,6 +2,8 @@
 
 19 December 2026 · Local pilot decision · [Feed and settings](../../apps/family-pilot/docs/football-guide.md) · [Verification](../verification/football-guide-20261219.md)
 
+[ADR-156](156-world-football.md) adds the owner's subsequent decision to publish an independently compiled guide, with uncertain leads, occasional final scores and private suggestions.
+
 ## Finding a match
 
 A traveller may know a team, a competition or a service they can receive. Home keeps room entry and the [sample](150-first-visit.md) near the top. **TV guide** jumps to the lower part of Home, where a seven-day football guide leads with confirmed live matches, followed by upcoming games. The visitor can read the guide before creating or joining a room.

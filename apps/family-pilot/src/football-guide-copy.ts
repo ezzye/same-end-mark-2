@@ -9,8 +9,8 @@ const phases = {
 };
 
 export const guideCopy = {
-  groups:['Live now', 'Coming up', 'Other fixtures', 'Full time'],
-  markets:'All countries',
+  groups:['Live now', 'Coming up', 'Other fixtures', 'Full time', 'Provisional dates · Time to be confirmed'],
+  markets:'All TV countries',
   competitions:'All competitions',
   channels:'All channels',
   device:(city:string) => 'My device · ' + city,
@@ -19,6 +19,8 @@ export const guideCopy = {
   fullDate:(day:string) => fullDate.format(Date.parse(day)),
   progress:'Checking listings…',
   updated:(time:string) => 'Updated ' + time,
+  collecting:'Checking more sources…',
+  noPicks:'No upcoming picks in this selection. Try All fixtures.',
   selection:'Selected listings',
   partial:'Some listings are unavailable.',
   outage:'Couldn’t load the guide. Check the TV schedules below.',
@@ -28,9 +30,10 @@ export const guideCopy = {
   noResults:'No matches fit these filters.',
   noTV:(country:string) => 'No TV listings' + (country ? ' for ' + country : '') + '. Try All fixtures.',
   summary:(count:number, mode:Mode) => count + (mode === 'live' ? ' live' : '') +
-    (count === 1 ? ' match' : ' matches') + (mode === 'tv' ? ' on TV' : ''),
+    (count === 1 ? ' match' : ' matches'),
   more:(count:number) => 'Show ' + count + ' more ' + (count === 1 ? 'match' : 'matches'),
   state:(match:Fixture, now:number) => {
+    if (match.dateOnly) return 'Time TBC';
     if (match.state === 'scheduled' && match.at <= now) return 'No update';
     if (match.state === 'live' && match.minute) return 'Live ' + match.minute + '′';
     return phases[match.state];

@@ -8,7 +8,7 @@ This is a limited pilot profile, not the fully qualified Mark 2 baseline. See [t
 
 ## Football on TV
 
-After building, run `npm run preview:football` and open the [local guide](http://127.0.0.1:4180/?guide=football). See [Football on TV](docs/football-guide.md) for coverage, live scores, the hosted feed format and production settings.
+After building, run `npm run preview:world` and open the [local guide](http://127.0.0.1:4180/?guide=football). Add `-- --ollama` for local DeepSeek picks with the model installed. See [Football on TV](docs/football-guide.md) for coverage, delayed scores, visitor feedback, the shared JSON feed and production settings.
 
 ## Sharing Goal or Save
 
